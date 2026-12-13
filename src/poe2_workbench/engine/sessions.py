@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
-import base64
 import uuid
-import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from poe2_workbench.config import Settings, get_settings
 from poe2_workbench.engine.comfort import evaluate_build_comfort_and_invariants
+from poe2_workbench.engine.importers import (
+    decode_pob2_share_code as decode_pob2_share_code,
+)
+from poe2_workbench.engine.importers import (
+    encode_pob2_share_code as encode_pob2_share_code,
+)
+from poe2_workbench.engine.importers import (
+    load_pob2_xml_from_input,
+)
 from poe2_workbench.engine.worker_pool import PoB2WorkerPool
 
 
@@ -21,20 +28,6 @@ class BuildSession:
     xml: str
     scorecard: dict[str, Any]
     notes: list[str] = field(default_factory=list)
-
-
-def encode_pob2_share_code(xml_text: str) -> str:
-    """Encode PoB2 XML into standard zlib + urlsafe-base64 share code."""
-    compressed = zlib.compress(xml_text.encode("utf-8"), level=9)
-    return base64.urlsafe_b64encode(compressed).decode("ascii")
-
-
-def decode_pob2_share_code(code: str) -> str:
-    """Decode standard PoB2 share code back to XML text."""
-    cleaned = code.strip().replace("-", "+").replace("_", "/")
-    pad = (-len(cleaned)) % 4
-    raw = base64.b64decode(cleaned + ("=" * pad))
-    return zlib.decompress(raw).decode("utf-8")
 
 
 def _flatten_metrics(scorecard: dict[str, Any]) -> dict[str, float]:
@@ -125,15 +118,13 @@ class BuildSessionManager:
         name: str = "LoadedBuild",
         session_id: str | None = None,
     ) -> BuildSession:
-        raw = xml_or_code.strip()
-        if not raw.startswith("<"):
-            raw = decode_pob2_share_code(raw)
-        res = self.pool.call("load_xml", {"xml": raw, "name": name})
+        xml_text, _source = load_pob2_xml_from_input(xml_or_code)
+        res = self.pool.call("load_xml", {"xml": xml_text, "name": name})
         sid = session_id or f"b_{uuid.uuid4().hex[:8]}"
         sess = BuildSession(
             session_id=sid,
             name=name,
-            xml=raw,
+            xml=xml_text,
             scorecard=res["scorecard"],
         )
         self.sessions[sid] = sess
@@ -246,22 +237,47 @@ class BuildSessionManager:
             "errors": errors[:5],
         }
 
-    def compare(self, session_ids: list[str]) -> dict[str, Any]:
+    def compare(
+        self,
+        session_ids: list[str],
+        *,
+        triad_weights: dict[str, float] | None = None,
+        comfort_weights: dict[str, float] | None = None,
+        target_full_dps: float | None = None,
+    ) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
         for sid in session_ids:
             sess = self.get(sid)
             sc = sess.scorecard
-            comfort = evaluate_build_comfort_and_invariants(sc, db_path=self.settings.sqlite_path)
+            comfort = evaluate_build_comfort_and_invariants(
+                sc,
+                db_path=self.settings.sqlite_path,
+                triad_weights=triad_weights,
+                comfort_weights=comfort_weights,
+                target_full_dps=target_full_dps,
+            )
+            ch = sc["character"]
             rows.append(
                 {
                     "session_id": sid,
                     "name": sess.name,
-                    "class": sc["character"]["class_name"],
-                    "ascendancy": sc["character"]["ascendancy_name"],
-                    "main_skill": sc["character"]["main_skill"],
+                    "level": ch.get("level"),
+                    "class": ch["class_name"],
+                    "ascendancy": ch["ascendancy_name"],
+                    "passive_points": f"{ch.get('allocated_nodes', 0)}/{ch.get('max_passive_points', 123)}",
+                    "active_buttons": ch.get("active_buttons", ch.get("skill_groups", 0)),
+                    "passive_spirit_groups": ch.get("passive_spirit_groups", 0),
+                    "main_skill": ch["main_skill"],
+                    "full_dps": sc["offence"]["full_dps"],
                     "combined_dps": sc["offence"]["combined_dps"],
                     "total_ehp": sc["defence"]["total_ehp"],
                     "phys_max_hit": sc["defence"]["phys_max_hit"],
+                    "ele_max_hit": min(
+                        sc["defence"]["fire_max_hit"],
+                        sc["defence"]["cold_max_hit"],
+                        sc["defence"]["lightning_max_hit"],
+                    ),
+                    "chaos_max_hit": sc["defence"]["chaos_max_hit"],
                     "ele_min_res": min(
                         sc["defence"]["fire_res"],
                         sc["defence"]["cold_res"],
@@ -269,12 +285,16 @@ class BuildSessionManager:
                     ),
                     "chaos_res": sc["defence"]["chaos_res"],
                     "spirit_unreserved": sc["resources"]["spirit_unreserved"],
+                    "overall_triad_score": comfort["overall_triad_score"],
+                    "triad_breakdown": comfort["triad_breakdown"],
+                    "triad_weights_used": comfort["triad_weights_used"],
                     "comfort_score": comfort["comfort_score"],
                     "defense_layers": comfort["active_defense_layers"],
                     "invariants": comfort["invariants"],
                     "axes": comfort["axes"],
                 }
             )
+        rows.sort(key=lambda r: r["overall_triad_score"], reverse=True)
         return {"comparison": rows}
 
     def export(

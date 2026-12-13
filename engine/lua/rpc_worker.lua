@@ -190,29 +190,62 @@ local function extractScorecard()
 	end
 
 	local activeGroupCount = 0
+	local activeButtonsCount = 0
+	local passiveSpiritGroups = 0
 	if build.skillsTab and build.skillsTab.socketGroupList then
 		for _, sg in ipairs(build.skillsTab.socketGroupList) do
 			if sg.enabled ~= false and sg.gemList and #sg.gemList > 0 then
 				activeGroupCount = activeGroupCount + 1
+				local isPassiveSpirit = false
+				local firstActive = sg.displaySkillList and sg.displaySkillList[sg.mainActiveSkill or 1]
+				local ge = firstActive and firstActive.activeEffect and firstActive.activeEffect.grantedEffect
+				if ge and ge.skillTypes then
+					if ge.skillTypes[SkillType.Persistent] or ge.skillTypes[SkillType.Aura] or ge.skillTypes[SkillType.Buff] then
+						-- Distinguish passive Spirit buffs/heralds/meta triggers from active mobility skills like Blink
+						local gname = tostring(ge.name or ""):lower()
+						if not gname:find("blink") and not gname:find("leap") and not gname:find("dash") then
+							isPassiveSpirit = true
+						end
+					end
+				end
+				if isPassiveSpirit then
+					passiveSpiritGroups = passiveSpiritGroups + 1
+				else
+					activeButtonsCount = activeButtonsCount + 1
+				end
 			end
 		end
 	end
 
 	local allocCount = 0
+	local ascendAllocCount = 0
 	if build.spec and build.spec.allocNodes then
-		for _ in pairs(build.spec.allocNodes) do
-			allocCount = allocCount + 1
+		for _, nd in pairs(build.spec.allocNodes) do
+			if nd and nd.type ~= "ClassStart" and nd.type ~= "AscendClassStart" then
+				if nd.ascendancyName and nd.ascendancyName ~= "" then
+					ascendAllocCount = ascendAllocCount + 1
+				else
+					allocCount = allocCount + 1
+				end
+			end
 		end
 	end
+	local lvl = build.characterLevel or 1
+	local maxPassivePoints = math.min(123, math.max(0, (lvl - 1) + 24))
 
 	return {
 		character = {
-			level = build.characterLevel or 1,
+			level = lvl,
 			class_name = build.spec and build.spec.curClassName or "",
 			ascendancy_name = build.spec and build.spec.curAscendClassName or "",
-			allocated_nodes = math.max(allocCount - 1, 0),
+			allocated_nodes = allocCount,
+			max_passive_points = maxPassivePoints,
+			unspent_passive_points = math.max(0, maxPassivePoints - allocCount),
+			ascendancy_points = ascendAllocCount,
 			main_skill = mainSkillName,
 			skill_groups = activeGroupCount,
+			active_buttons = activeButtonsCount,
+			passive_spirit_groups = passiveSpiritGroups,
 		},
 		offence = {
 			combined_dps = num(out.CombinedDPS),
@@ -238,6 +271,8 @@ local function extractScorecard()
 			phys_dr = num(out.PhysicalDamageReduction),
 			evasion = num(out.Evasion),
 			evade_chance = num(out.EvadeChance),
+			deflection_rating = num(out.DeflectionRating),
+			deflect_chance = num(out.DeflectChance),
 			block_chance = num(out.BlockChance),
 			spell_block_chance = num(out.SpellBlockChance),
 			ward = num(out.Ward),
@@ -256,6 +291,7 @@ local function extractScorecard()
 			mana = num(out.Mana),
 			mana_unreserved = num(out.ManaUnreserved),
 			mana_regen = num(out.ManaRegenRecovery or out.ManaRegen),
+			mana_on_kill = num(out.ManaOnKill),
 			mana_cost = num(out.ManaCost),
 			spirit = num(out.Spirit),
 			spirit_unreserved = num(out.SpiritUnreserved),
@@ -413,6 +449,9 @@ local function applyPatchOps(ops)
 				mainActiveSkillCalcs = tonumber(op.main_active_skill) or 1,
 				gemList = gemList,
 			}
+			if op.count then
+				gemList[1].count = tonumber(op.count)
+			end
 			build.skillsTab:ProcessSocketGroup(group)
 			if kind == "set_main_skill" then
 				local idx = tonumber(op.group_index) or 1
@@ -455,6 +494,56 @@ local function applyPatchOps(ops)
 				build.itemsTab.slots[slotName]:SetSelItemId(0)
 				itemsChanged = true
 			end
+
+		elseif kind == "set_quest_rewards" then
+			-- Set PoE2 permanent Act 1-4 + Interlude quest rewards (fixed checkboxes + choice dropdowns)
+			local cfgSet = build.configTab.configSets[build.configTab.activeConfigSetId]
+			local choices = op.choices or {}
+			local preset = op.preset
+			for _, quest in ipairs(data.questRewards or {}) do
+				if quest.useConfig ~= false then
+					local key = "quest" .. quest.Description .. quest.Area .. quest.Info
+					if quest.Stat then
+						local val = op.enable_all_fixed ~= false
+						build.configTab.input[key] = val
+						if cfgSet and cfgSet.input then cfgSet.input[key] = val end
+					elseif quest.Options then
+						local chosen = nil
+						-- 1. Match explicit key / info / area substring from op.choices
+						for ck, cv in pairs(choices) do
+							local ckl = tostring(ck):lower()
+							if key:lower() == ckl or tostring(quest.Info):lower():find(ckl, 1, true) or tostring(quest.Area):lower():find(ckl, 1, true) then
+								local cvl = tostring(cv):lower()
+								for _, opt in ipairs(quest.Options) do
+									if opt:lower() == cvl or opt:lower():find(cvl, 1, true) then
+										chosen = opt
+										break
+									end
+								end
+							end
+						end
+						-- 2. Balanced endgame preset fallback so no choice quest is left on red "Nothing"
+						if not chosen and preset == "endgame_balanced" then
+							local prefs = { "resistance", "mana regeneration", "stun", "life", "charm", "spirit", "attribute", "strength", "dexterity", "intelligence" }
+							for _, pref in ipairs(prefs) do
+								for _, opt in ipairs(quest.Options) do
+									if opt:lower():find(pref, 1, true) then
+										chosen = opt
+										break
+									end
+								end
+								if chosen then break end
+							end
+							chosen = chosen or quest.Options[1]
+						end
+						if chosen then
+							build.configTab.input[key] = chosen
+							if cfgSet and cfgSet.input then cfgSet.input[key] = chosen end
+						end
+					end
+				end
+			end
+			configChanged = true
 
 		elseif kind == "set_config" then
 			local cfgSet = build.configTab.configSets[build.configTab.activeConfigSetId]
@@ -559,6 +648,23 @@ function handlers.ping(_)
 			return c
 		end)(),
 	}
+end
+
+function handlers.list_quest_rewards(_)
+	local out = {}
+	for _, quest in ipairs(data.questRewards or {}) do
+		if quest.useConfig ~= false then
+			out[#out + 1] = {
+				key = "quest" .. quest.Description .. quest.Area .. quest.Info,
+				act = quest.Description,
+				area = quest.Area,
+				info = quest.Info,
+				stat = quest.Stat,
+				options = quest.Options,
+			}
+		end
+	end
+	return { quest_rewards = out }
 end
 
 function handlers.new_build(params)

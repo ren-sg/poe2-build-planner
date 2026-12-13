@@ -9,6 +9,12 @@ from pathlib import Path
 
 SCHEMA_VERSION = "1"
 
+DEFAULT_TRIAD_WEIGHTS = {
+    "dps": 0.35,
+    "defense": 0.35,
+    "comfort": 0.30,
+}
+
 DEFAULT_COMFORT_WEIGHTS = {
     "button_economy": 0.20,
     "clear_aoe": 0.20,
@@ -20,6 +26,10 @@ DEFAULT_COMFORT_WEIGHTS = {
 
 DEFAULT_COMFORT_CONSTRAINTS = {
     "priority_triad": ["defense", "dps", "comfort"],
+    "triad_weights": DEFAULT_TRIAD_WEIGHTS,
+    "target_full_dps": 1_000_000,
+    "target_phys_max_hit": 6_000,
+    "target_ele_max_hit": 18_000,
     "max_active_buttons": 4,
     "prefer_auto_clear": True,
     "min_spirit_margin": 0,

@@ -445,6 +445,37 @@ def research_ledger(
         con.close()
         return {"feedback_id": fid, "target_type": target_type, "target_id": target_id, "rating": rating}
 
+    if action == "set_weights":
+        prof = con.execute(
+            "SELECT weights_json, constraints_json FROM comfort_profiles WHERE name = 'default'"
+        ).fetchone()
+        weights = json.loads(prof["weights_json"]) if prof else {}
+        constraints = json.loads(prof["constraints_json"]) if prof else {}
+        payload = details or {}
+        if "comfort_weights" in payload and isinstance(payload["comfort_weights"], dict):
+            weights.update(payload["comfort_weights"])
+        if "triad_weights" in payload and isinstance(payload["triad_weights"], dict):
+            constraints["triad_weights"] = payload["triad_weights"]
+        for k in (
+            "target_full_dps",
+            "target_phys_max_hit",
+            "target_ele_max_hit",
+            "max_active_buttons",
+            "min_chaos_res",
+        ):
+            if k in payload:
+                constraints[k] = payload[k]
+        with con:
+            con.execute(
+                """
+                INSERT OR REPLACE INTO comfort_profiles (name, weights_json, constraints_json, updated_at)
+                VALUES ('default', ?, ?, ?)
+                """,
+                (json.dumps(weights), json.dumps(constraints), now),
+            )
+        con.close()
+        return {"updated": True, "comfort_weights": weights, "constraints": constraints}
+
     if action == "get_comfort_profile":
         prof = con.execute("SELECT * FROM comfort_profiles WHERE name = 'default'").fetchone()
         fb = [

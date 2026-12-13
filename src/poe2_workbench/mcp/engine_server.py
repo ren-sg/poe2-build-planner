@@ -102,9 +102,13 @@ def build_session(
         return {"session_id": sess.session_id, "name": sess.name, "scorecard": sess.scorecard}
     if action == "load":
         if not xml_or_code:
-            return {"error": "Provide `xml_or_code` (PoB2 XML or share code) for action='load'"}
+            return {
+                "error": "Provide `xml_or_code` (PoB2 XML, share code, or URL like https://poe.ninja/poe2/pob/... or https://pobb.in/...)"
+            }
         sess = mgr.load(xml_or_code=xml_or_code, name=name, session_id=session_id)
         return {"session_id": sess.session_id, "name": sess.name, "scorecard": sess.scorecard}
+    if action == "list_quest_rewards":
+        return mgr.pool.call("list_quest_rewards", {})
     if action == "clone":
         if not session_id:
             return {"error": "Provide `session_id` to clone"}
@@ -155,7 +159,7 @@ def sweep_candidates(
     session_id: str,
     category: str,
     candidates: list[Any],
-    metric: str = "offence.combined_dps",
+    metric: str = "offence.full_dps",
     top_k: int = 10,
 ) -> dict[str, Any]:
     """Evaluate 10-100 supports, uniques, keystones, notables, or custom mods in parallel LuaJIT workers.
@@ -173,9 +177,19 @@ def sweep_candidates(
 
 
 @mcp.tool()
-def compare_builds(session_ids: list[str]) -> dict[str, Any]:
-    """Compare multiple build sessions (e.g., Budget vs Comfort Breakpoint vs Endgame) across Defense × DPS × Comfort."""
-    return _get_manager().compare(session_ids)
+def compare_builds(
+    session_ids: list[str],
+    triad_weights: dict[str, float] | None = None,
+    comfort_weights: dict[str, float] | None = None,
+    target_full_dps: float | None = None,
+) -> dict[str, Any]:
+    """Compare build sessions using configurable Defense × DPS × Comfort triad weights and Full DPS calibration."""
+    return _get_manager().compare(
+        session_ids,
+        triad_weights=triad_weights,
+        comfort_weights=comfort_weights,
+        target_full_dps=target_full_dps,
+    )
 
 
 @mcp.tool()

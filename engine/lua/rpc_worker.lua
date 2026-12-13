@@ -1,0 +1,748 @@
+-- PoE2 First-Principles Research Workbench
+-- Long-lived NDJSON JSON-RPC worker running on top of unmodified PathOfBuilding-PoE2 HeadlessWrapper.lua
+-- Usage (inside /pob2/src):
+--   luajit /bridge/rpc_worker.lua
+
+package.path = "../runtime/lua/?.lua;../runtime/lua/?/init.lua;" .. package.path
+
+-- Keep stdout exclusively for NDJSON JSON-RPC responses; redirect all PoB2 print() noise to stderr.
+local protoOut = io.stdout
+local rawPrint = print
+_G.print = function(...)
+	local n = select("#", ...)
+	local parts = {}
+	for i = 1, n do
+		parts[i] = tostring(select(i, ...))
+	end
+	io.stderr:write(table.concat(parts, "\t"), "\n")
+end
+
+dofile("HeadlessWrapper.lua")
+local dkjson = require("dkjson")
+
+-- ---------------------------------------------------------------------------
+-- Helpers: JSON sanitation, lookups, recalculation, compact scorecard
+-- ---------------------------------------------------------------------------
+
+local function sanitize(v, depth)
+	depth = depth or 0
+	if depth > 6 then
+		return nil
+	end
+	local tv = type(v)
+	if tv == "nil" or tv == "boolean" or tv == "string" then
+		return v
+	elseif tv == "number" then
+		if v ~= v or v == math.huge or v == -math.huge then
+			return nil
+		end
+		return v
+	elseif tv == "table" then
+		local n = #v
+		local count = 0
+		for _ in pairs(v) do
+			count = count + 1
+		end
+		if count == 0 then
+			return {}
+		end
+		if n > 0 and n == count then
+			local arr = {}
+			for i = 1, n do
+				local sv = sanitize(v[i], depth + 1)
+				if sv ~= nil then
+					arr[#arr + 1] = sv
+				end
+			end
+			return arr
+		else
+			local obj = {}
+			for k, val in pairs(v) do
+				local tk = type(k)
+				if tk == "string" or tk == "number" then
+					local sv = sanitize(val, depth + 1)
+					if sv ~= nil then
+						obj[tostring(k)] = sv
+					end
+				end
+			end
+			return obj
+		end
+	end
+	return nil
+end
+
+local function num(v)
+	if type(v) ~= "number" or v ~= v or v == math.huge or v == -math.huge then
+		return 0
+	end
+	return tonumber(string.format("%.4f", v))
+end
+
+local function recalculate()
+	build.buildFlag = true
+	runCallback("OnFrame")
+end
+
+-- Build name -> raw unique text index once on startup (instant unique equipping)
+local uniquesByLowerName = {}
+for slot, list in pairs(data.uniques) do
+	if type(list) == "table" then
+		for _, rawText in ipairs(list) do
+			if type(rawText) == "string" then
+				local firstLine = rawText:match("^([^\r\n]+)")
+				if firstLine then
+					uniquesByLowerName[firstLine:lower()] = { raw = rawText, slot = slot }
+				end
+			end
+		end
+	end
+end
+
+local function resolveClassIds(className, ascendancyName)
+	local tree = build.spec and build.spec.tree
+	if not tree or not tree.classes then
+		return nil, nil
+	end
+	local targetClass = className and tostring(className):lower() or nil
+	local targetAsc = ascendancyName and tostring(ascendancyName):lower() or nil
+	local foundClassId, foundAscId = nil, nil
+
+	for cid, cls in pairs(tree.classes) do
+		if type(cls) == "table" then
+			local cname = tostring(cls.name or ""):lower()
+			if targetClass and cname == targetClass then
+				foundClassId = cid
+			end
+			if targetAsc and type(cls.classes) == "table" then
+				for aid, asc in pairs(cls.classes) do
+					if type(asc) == "table" and tostring(asc.name or ""):lower() == targetAsc then
+						foundClassId = foundClassId or cid
+						foundAscId = aid
+					end
+				end
+			end
+		end
+	end
+	return foundClassId, foundAscId
+end
+
+local function resolveNodeId(ref)
+	if type(ref) == "number" then
+		return build.spec.nodes[ref] and ref or nil
+	end
+	local s = tostring(ref or "")
+	local digits = s:match("^node:(%d+)$") or s:match("^(%d+)$")
+	if digits then
+		local nid = tonumber(digits)
+		return build.spec.nodes[nid] and nid or nil
+	end
+	local low = s:lower()
+	for nid, node in pairs(build.spec.nodes) do
+		if type(nid) == "number" and type(node) == "table" and node.dn and node.dn:lower() == low then
+			return nid
+		end
+	end
+	return nil
+end
+
+local function countUnparsedBuildLines()
+	local red = {}
+	if build.itemsTab and build.itemsTab.slots then
+		for slotName, slot in pairs(build.itemsTab.slots) do
+			local item = slot.selItemId and slot.selItemId > 0 and build.itemsTab.items[slot.selItemId]
+			if item then
+				for _, sec in ipairs({ item.implicitModLines, item.explicitModLines, item.enchantModLines }) do
+					if type(sec) == "table" then
+						for _, ml in ipairs(sec) do
+							if ml.line and (ml.extra or not ml.modList or #ml.modList == 0) then
+								red[#red + 1] = { source = slotName .. ":" .. (item.title or item.name or ""), line = ml.line }
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if build.spec and build.spec.allocNodes then
+		for _, node in pairs(build.spec.allocNodes) do
+			if node and (node.unknown or node.extra) and node.sd then
+				for i, line in ipairs(node.sd) do
+					local nm = node.mods and node.mods[i]
+					if nm and (not nm.list or nm.extra) then
+						red[#red + 1] = { source = "Passive:" .. (node.dn or tostring(node.id)), line = line }
+					end
+				end
+			end
+		end
+	end
+	return red
+end
+
+local function extractScorecard()
+	local out = (build.calcsTab and build.calcsTab.mainOutput) or {}
+	local redLines = countUnparsedBuildLines()
+	local mainGroup = build.skillsTab and build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+	local mainSkillName = ""
+	if mainGroup and mainGroup.displaySkillList and mainGroup.displaySkillList[mainGroup.mainActiveSkill or 1] then
+		local active = mainGroup.displaySkillList[mainGroup.mainActiveSkill or 1]
+		mainSkillName = (active.activeEffect and active.activeEffect.grantedEffect and active.activeEffect.grantedEffect.name) or ""
+	end
+
+	local activeGroupCount = 0
+	if build.skillsTab and build.skillsTab.socketGroupList then
+		for _, sg in ipairs(build.skillsTab.socketGroupList) do
+			if sg.enabled ~= false and sg.gemList and #sg.gemList > 0 then
+				activeGroupCount = activeGroupCount + 1
+			end
+		end
+	end
+
+	local allocCount = 0
+	if build.spec and build.spec.allocNodes then
+		for _ in pairs(build.spec.allocNodes) do
+			allocCount = allocCount + 1
+		end
+	end
+
+	return {
+		character = {
+			level = build.characterLevel or 1,
+			class_name = build.spec and build.spec.curClassName or "",
+			ascendancy_name = build.spec and build.spec.curAscendClassName or "",
+			allocated_nodes = math.max(allocCount - 1, 0),
+			main_skill = mainSkillName,
+			skill_groups = activeGroupCount,
+		},
+		offence = {
+			combined_dps = num(out.CombinedDPS),
+			full_dps = num(out.FullDPS),
+			hit_dps = num(out.TotalDPS),
+			dot_dps = num(out.TotalDot),
+			average_hit = num(out.AverageDamage),
+			speed = num(out.Speed),
+			crit_chance = num(out.CritChance),
+			crit_multiplier = num(out.CritMultiplier),
+			hit_chance = num(out.HitChance),
+			bleed_dps = num(out.BleedDPS),
+			ignite_dps = num(out.IgniteDPS),
+			poison_dps = num(out.PoisonDPS),
+		},
+		defence = {
+			life = num(out.Life),
+			life_unreserved = num(out.LifeUnreserved),
+			life_regen = num(out.LifeRegenRecovery or out.LifeRegen),
+			energy_shield = num(out.EnergyShield),
+			es_regen = num(out.EnergyShieldRegenRecovery or out.EnergyShieldRegen),
+			armour = num(out.Armour),
+			phys_dr = num(out.PhysicalDamageReduction),
+			evasion = num(out.Evasion),
+			evade_chance = num(out.EvadeChance),
+			block_chance = num(out.BlockChance),
+			spell_block_chance = num(out.SpellBlockChance),
+			ward = num(out.Ward),
+			total_ehp = num(out.TotalEHP),
+			phys_max_hit = num(out.PhysicalMaximumHitTaken),
+			fire_max_hit = num(out.FireMaximumHitTaken),
+			cold_max_hit = num(out.ColdMaximumHitTaken),
+			lightning_max_hit = num(out.LightningMaximumHitTaken),
+			chaos_max_hit = num(out.ChaosMaximumHitTaken),
+			fire_res = num(out.FireResist),
+			cold_res = num(out.ColdResist),
+			lightning_res = num(out.LightningResist),
+			chaos_res = num(out.ChaosResist),
+		},
+		resources = {
+			mana = num(out.Mana),
+			mana_unreserved = num(out.ManaUnreserved),
+			mana_regen = num(out.ManaRegenRecovery or out.ManaRegen),
+			mana_cost = num(out.ManaCost),
+			spirit = num(out.Spirit),
+			spirit_unreserved = num(out.SpiritUnreserved),
+			move_speed_mod = num(out.EffectiveMovementSpeedMod),
+			str = num(out.Str),
+			dex = num(out.Dex),
+			int = num(out.Int),
+			req_str = num(out.ReqStr),
+			req_dex = num(out.ReqDex),
+			req_int = num(out.ReqInt),
+		},
+		unparsed_mod_count = #redLines,
+		unparsed_mods_sample = (function()
+			local s = {}
+			for i = 1, math.min(#redLines, 8) do
+				s[i] = redLines[i]
+			end
+			return s
+		end)(),
+	}
+end
+
+-- ---------------------------------------------------------------------------
+-- Atomic Patch Operations
+-- ---------------------------------------------------------------------------
+
+local function makeGemInstance(spec)
+	if type(spec) == "string" then
+		return {
+			nameSpec = spec,
+			level = 20,
+			quality = 0,
+			enabled = true,
+			enableGlobal1 = true,
+			enableGlobal2 = true,
+		}
+	end
+	return {
+		nameSpec = tostring(spec.name or spec.nameSpec or ""),
+		gemId = spec.gem_id or spec.gemId,
+		skillId = spec.skill_id or spec.skillId,
+		level = tonumber(spec.level) or 20,
+		quality = tonumber(spec.quality) or 0,
+		enabled = spec.enabled ~= false,
+		enableGlobal1 = spec.enableGlobal1 ~= false,
+		enableGlobal2 = spec.enableGlobal2 ~= false,
+	}
+end
+
+local function buildRawItemText(op)
+	if op.raw_text then
+		return tostring(op.raw_text), op.rarity
+	end
+	if op.unique_name then
+		local u = uniquesByLowerName[tostring(op.unique_name):lower()]
+		if not u then
+			error("Unique not found in PoB2 data.uniques: " .. tostring(op.unique_name))
+		end
+		return u.raw, "UNIQUE"
+	end
+	if op.base_name then
+		local rarity = tostring(op.rarity or "RARE"):upper()
+		local lines = {
+			"Rarity: " .. rarity,
+			tostring(op.item_name or ("Workbench " .. tostring(op.base_name))),
+			tostring(op.base_name),
+		}
+		if op.implicits and #op.implicits > 0 then
+			lines[#lines + 1] = "Implicits: " .. tostring(#op.implicits)
+			for _, imp in ipairs(op.implicits) do
+				lines[#lines + 1] = tostring(imp)
+			end
+		else
+			lines[#lines + 1] = "Implicits: 0"
+		end
+		for _, m in ipairs(op.mods or {}) do
+			lines[#lines + 1] = tostring(m)
+		end
+		return table.concat(lines, "\n"), rarity
+	end
+	error("equip_item requires raw_text, unique_name, or base_name")
+end
+
+local function applyPatchOps(ops)
+	if type(ops) ~= "table" then
+		return
+	end
+	local configChanged = false
+	local treeChanged = false
+	local itemsChanged = false
+
+	for _, op in ipairs(ops) do
+		local kind = op.op or op.type
+
+		if kind == "set_character" then
+			if op.level then
+				build.characterLevelAutoMode = false
+				build.characterLevel = tonumber(op.level)
+			end
+			if op.class_name or op.ascendancy_name then
+				local cid, aid = resolveClassIds(op.class_name, op.ascendancy_name)
+				if cid then
+					build.spec:SelectClass(cid)
+					treeChanged = true
+				end
+				if aid then
+					build.spec:SelectAscendClass(aid)
+					treeChanged = true
+				end
+			end
+
+		elseif kind == "reset_tree" then
+			build.spec:ResetNodes()
+			treeChanged = true
+
+		elseif kind == "allocate_nodes" then
+			for _, ref in ipairs(op.nodes or {}) do
+				local nid = resolveNodeId(ref)
+				if nid then
+					local node = build.spec.nodes[nid]
+					node.alloc = true
+					build.spec.allocNodes[nid] = node
+					treeChanged = true
+				end
+			end
+
+		elseif kind == "deallocate_nodes" then
+			for _, ref in ipairs(op.nodes or {}) do
+				local nid = resolveNodeId(ref)
+				if nid and build.spec.allocNodes[nid] then
+					local node = build.spec.nodes[nid]
+					node.alloc = false
+					build.spec.allocNodes[nid] = nil
+					treeChanged = true
+				end
+			end
+
+		elseif kind == "set_main_skill" or kind == "add_skill_group" then
+			local gemList = {}
+			if op.active_skill then
+				gemList[#gemList + 1] = makeGemInstance(op.active_skill)
+			end
+			for _, sg in ipairs(op.supports or {}) do
+				gemList[#gemList + 1] = makeGemInstance(sg)
+			end
+			for _, g in ipairs(op.gems or {}) do
+				gemList[#gemList + 1] = makeGemInstance(g)
+			end
+
+			local group = {
+				label = tostring(op.label or ""),
+				enabled = op.enabled ~= false,
+				includeInFullDPS = op.include_in_full_dps ~= false,
+				mainActiveSkill = tonumber(op.main_active_skill) or 1,
+				mainActiveSkillCalcs = tonumber(op.main_active_skill) or 1,
+				gemList = gemList,
+			}
+			build.skillsTab:ProcessSocketGroup(group)
+			if kind == "set_main_skill" then
+				local idx = tonumber(op.group_index) or 1
+				build.skillsTab.socketGroupList[idx] = group
+				build.mainSocketGroup = idx
+				build.calcsTab.input.skill_number = idx
+			else
+				table.insert(build.skillsTab.socketGroupList, group)
+				if op.make_main then
+					local idx = #build.skillsTab.socketGroupList
+					build.mainSocketGroup = idx
+					build.calcsTab.input.skill_number = idx
+				end
+			end
+
+		elseif kind == "clear_skills" then
+			build.skillsTab.socketGroupList = {}
+
+		elseif kind == "equip_item" then
+			local raw, rarity = buildRawItemText(op)
+			local item = new("Item"):Item(raw, rarity, true)
+			build.itemsTab:AddItem(item, true)
+			local slotName = op.slot or item:GetPrimarySlot()
+			if slotName and build.itemsTab.slots[slotName] then
+				build.itemsTab.slots[slotName]:SetSelItemId(item.id)
+			else
+				-- Fallback: pick first compatible slot
+				for _, slot in ipairs(build.itemsTab.orderedSlots) do
+					if not slot.nodeId and build.itemsTab:IsItemValidForSlot(item, slot.slotName) then
+						slot:SetSelItemId(item.id)
+						break
+					end
+				end
+			end
+			itemsChanged = true
+
+		elseif kind == "unequip_slot" then
+			local slotName = op.slot
+			if slotName and build.itemsTab.slots[slotName] then
+				build.itemsTab.slots[slotName]:SetSelItemId(0)
+				itemsChanged = true
+			end
+
+		elseif kind == "set_config" then
+			local cfgSet = build.configTab.configSets[build.configTab.activeConfigSetId]
+			for k, v in pairs(op.values or {}) do
+				build.configTab.input[k] = v
+				if cfgSet and cfgSet.input then
+					cfgSet.input[k] = v
+				end
+				configChanged = true
+			end
+			if op.custom_mods ~= nil then
+				local txt = tostring(op.custom_mods)
+				build.configTab.input.customMods = txt
+				if cfgSet then
+					cfgSet.customModsList = { { title = "Default", enabled = true, text = txt } }
+				end
+				configChanged = true
+			end
+			if op.append_custom_mods ~= nil then
+				local extraTxt = tostring(op.append_custom_mods)
+				local cur = ""
+				if cfgSet and cfgSet.customModsList and #cfgSet.customModsList > 0 then
+					local parts = {}
+					for _, blk in ipairs(cfgSet.customModsList) do
+						if blk.enabled ~= false and blk.text and blk.text ~= "" then
+							parts[#parts + 1] = blk.text
+						end
+					end
+					cur = table.concat(parts, "\n")
+				else
+					cur = tostring(build.configTab.input.customMods or "")
+				end
+				local merged = (cur ~= "") and (cur .. "\n" .. extraTxt) or extraTxt
+				build.configTab.input.customMods = merged
+				if cfgSet then
+					cfgSet.customModsList = { { title = "Default", enabled = true, text = merged } }
+				end
+				configChanged = true
+			end
+		end
+	end
+
+	if treeChanged then
+		build.spec:BuildAllDependsAndPaths()
+	end
+	if itemsChanged then
+		build.itemsTab:PopulateSlots()
+	end
+	if configChanged then
+		build.configTab:BuildModList()
+	end
+	recalculate()
+end
+
+local function extractBreakdown(statName)
+	local env = build.calcsTab and build.calcsTab.calcsEnv
+	local bd = env and env.player and env.player.breakdown
+	if not bd then
+		return { error = "No breakdown available" }
+	end
+	if statName and bd[statName] then
+		return {
+			stat = statName,
+			output_value = sanitize(build.calcsTab.calcsOutput and build.calcsTab.calcsOutput[statName], 2),
+			breakdown = sanitize(bd[statName], 4),
+		}
+	end
+	-- Try case-insensitive match or list available keys
+	if statName then
+		local low = tostring(statName):lower()
+		for k, v in pairs(bd) do
+			if tostring(k):lower() == low then
+				return {
+					stat = tostring(k),
+					output_value = sanitize(build.calcsTab.calcsOutput and build.calcsTab.calcsOutput[k], 2),
+					breakdown = sanitize(v, 4),
+				}
+			end
+		end
+	end
+	local keys = {}
+	for k in pairs(bd) do
+		keys[#keys + 1] = tostring(k)
+	end
+	table.sort(keys)
+	return { error = "Stat breakdown not found: " .. tostring(statName), available_keys = keys }
+end
+
+-- ---------------------------------------------------------------------------
+-- RPC Handlers
+-- ---------------------------------------------------------------------------
+
+local handlers = {}
+
+function handlers.ping(_)
+	return {
+		ready = true,
+		tree_version = tostring(latestTreeVersion),
+		uniques_indexed = (function()
+			local c = 0
+			for _ in pairs(uniquesByLowerName) do c = c + 1 end
+			return c
+		end)(),
+	}
+end
+
+function handlers.new_build(params)
+	params = params or {}
+	newBuild()
+	local ops = {}
+	if params.level or params.class_name or params.ascendancy_name then
+		ops[#ops + 1] = {
+			op = "set_character",
+			level = params.level or 80,
+			class_name = params.class_name,
+			ascendancy_name = params.ascendancy_name,
+		}
+	end
+	if params.ops then
+		for _, o in ipairs(params.ops) do
+			ops[#ops + 1] = o
+		end
+	end
+	applyPatchOps(ops)
+	return {
+		scorecard = extractScorecard(),
+		xml = params.return_xml and build:SaveDB("workbench") or nil,
+	}
+end
+
+function handlers.load_xml(params)
+	loadBuildFromXML(tostring(params.xml or ""), tostring(params.name or "WorkbenchBuild"))
+	recalculate()
+	return { scorecard = extractScorecard() }
+end
+
+function handlers.export_xml(params)
+	local name = tostring((params and params.name) or "WorkbenchBuild")
+	local xml = build:SaveDB(name)
+	return { xml = xml, scorecard = extractScorecard() }
+end
+
+function handlers.patch_build(params)
+	if params.base_xml then
+		loadBuildFromXML(tostring(params.base_xml), "Session")
+	end
+	applyPatchOps(params.ops or {})
+	return {
+		scorecard = extractScorecard(),
+		xml = params.return_xml ~= false and build:SaveDB("Session") or nil,
+	}
+end
+
+function handlers.inspect_breakdown(params)
+	if params.base_xml then
+		loadBuildFromXML(tostring(params.base_xml), "Session")
+		recalculate()
+	end
+	return extractBreakdown(params.stat_name)
+end
+
+function handlers.probe_mechanic(params)
+	-- Sterile first-principles lab probe: base setup -> snapshot XML -> run independent cases
+	newBuild()
+	applyPatchOps(params.setup_ops or {})
+	local baseXml = build:SaveDB("ProbeBase")
+	local baseScorecard = extractScorecard()
+	local inspectStats = params.inspect_stats or {}
+
+	local baseBreakdowns = {}
+	for _, st in ipairs(inspectStats) do
+		baseBreakdowns[st] = extractBreakdown(st)
+	end
+
+	local caseResults = {}
+	for _, c in ipairs(params.cases or {}) do
+		loadBuildFromXML(baseXml, "ProbeCase")
+		applyPatchOps(c.ops or {})
+		local sc = extractScorecard()
+		local bds = {}
+		for _, st in ipairs(inspectStats) do
+			bds[st] = extractBreakdown(st)
+		end
+		caseResults[#caseResults + 1] = {
+			label = tostring(c.label or ("case_" .. tostring(#caseResults + 1))),
+			scorecard = sc,
+			breakdowns = #inspectStats > 0 and bds or nil,
+		}
+	end
+
+	return {
+		baseline = {
+			scorecard = baseScorecard,
+			breakdowns = #inspectStats > 0 and baseBreakdowns or nil,
+		},
+		cases = caseResults,
+	}
+end
+
+function handlers.sweep_candidates(params)
+	local baseXml = tostring(params.base_xml or "")
+	if baseXml == "" then
+		baseXml = build:SaveDB("SweepBase")
+	else
+		loadBuildFromXML(baseXml, "SweepBase")
+		recalculate()
+	end
+	local baseScorecard = extractScorecard()
+	local category = tostring(params.category or "support")
+	local results = {}
+
+	for _, cand in ipairs(params.candidates or {}) do
+		loadBuildFromXML(baseXml, "SweepCand")
+		local ok, err = pcall(function()
+			if category == "support" then
+				local grp = build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+				if not grp then
+					error("No main socket group in build")
+				end
+				table.insert(grp.gemList, makeGemInstance(cand))
+				build.skillsTab:ProcessSocketGroup(grp)
+				recalculate()
+			elseif category == "unique" then
+				local op = type(cand) == "table" and cand or { op = "equip_item", unique_name = tostring(cand) }
+				op.op = "equip_item"
+				applyPatchOps({ op })
+			elseif category == "node" or category == "keystone" or category == "notable" then
+				applyPatchOps({ { op = "allocate_nodes", nodes = { cand } } })
+			elseif category == "custom_mod" then
+				applyPatchOps({ { op = "set_config", append_custom_mods = tostring(cand) } })
+			elseif category == "ops" then
+				applyPatchOps(cand.ops or cand)
+			else
+				error("Unsupported sweep category: " .. category)
+			end
+		end)
+		local label = type(cand) == "table" and tostring(cand.label or cand.name or cand.unique_name or "item") or tostring(cand)
+		if ok then
+			results[#results + 1] = {
+				candidate = label,
+				ok = true,
+				scorecard = extractScorecard(),
+			}
+		else
+			results[#results + 1] = {
+				candidate = label,
+				ok = false,
+				error = tostring(err),
+			}
+		end
+	end
+
+	return {
+		baseline = baseScorecard,
+		results = results,
+	}
+end
+
+-- ---------------------------------------------------------------------------
+-- NDJSON Main Loop
+-- ---------------------------------------------------------------------------
+io.stderr:write("[rpc_worker] Ready (tree=" .. tostring(latestTreeVersion) .. ")\n")
+
+while true do
+	local line = io.read("*l")
+	if not line then
+		break
+	end
+	if line:match("%S") then
+		local req, _, decErr = dkjson.decode(line)
+		local resp
+		if type(req) ~= "table" then
+			resp = { id = nil, error = "Invalid JSON: " .. tostring(decErr) }
+		else
+			local method = req.method
+			local fn = handlers[method]
+			if not fn then
+				resp = { id = req.id, error = "Unknown method: " .. tostring(method) }
+			else
+				local ok, res = pcall(fn, req.params or {})
+				if ok then
+					resp = { id = req.id, result = res }
+				else
+					resp = { id = req.id, error = tostring(res) }
+				end
+			end
+		end
+		protoOut:write(dkjson.encode(sanitize(resp, 0)), "\n")
+		protoOut:flush()
+	end
+end

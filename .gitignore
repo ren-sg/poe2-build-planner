@@ -18,10 +18,11 @@ data/*
 !data/.gitkeep
 filters/out/
 
-# OS / IDE
+# OS / IDE / Logs
 .DS_Store
 Thumbs.db
 *.swp
+*.log
 
 # Temporary dev files and instructions
 .dev/

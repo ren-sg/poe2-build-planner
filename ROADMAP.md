@@ -1,6 +1,6 @@
 # PoE2 First-Principles Mechanics Research Workbench — Аудит, Архитектура и Roadmap (v2)
 
-> **Статус:** Согласование финальной архитектуры перед стартом Фазы 0 (без написания рабочего кода и развёртывания контейнеров).
+> **Статус:** ✅ **Фазы 0–3 завершены** (ядро платформы работает: ETL, Qdrant, графы, оба MCP-сервера подключены в Antigravity). Следующий шаг — Фаза 4 (финализация пайплайна синтеза билдов и кривой прогрессии) и **переход к активному использованию инструмента**.
 > **Главная цель:** Локальная исследовательская платформа поверх `PathOfBuildingCommunity/PathOfBuilding-PoE2` для глубокого анализа механик Path of Exile 2 с нуля (*first-principles*), поиска неочевидных синергий, верификации гипотез через реальный headless-движок PoB2, последующего синтеза собственных билдов (Budget vs Endgame) и генерации билд-специфичных фильтров на базе NeverSink.
 > **Сквозной приоритет:** Минимизация расхода токенов LLM при многократных итерациях анализа, перечитывания базы, патч-обновлений и тестирования гипотез.
 
@@ -252,64 +252,76 @@ flowchart TB
 
 ---
 
-## 5. Пошаговый Roadmap по фазам
+## 5. Пошаговый Roadmap по фазам (со статусами и точкой окончания разработки)
 
-### Фаза 0: Инфраструктура, Docker Compose, Эмбеддинг-сервер и Antigravity Rules
-- Настроить структуру репозитория (`src/`, `engine/lua/`, `evals/`, `data/`, `vendor/`, `builds/`, `filters/`, `.agents/skills/`, `AGENTS.md`).
-- Установить `uv` в WSL2, зафиксировать `pyproject.toml`.
-- Склонировать `PathOfBuildingCommunity/PathOfBuilding-PoE2` и `NeverSinkDev/NeverSink-Filter-for-PoE2` в `vendor/` (изучить `Dockerfile`, `HeadlessWrapper.lua`, `src/Data/`).
-- Поднять базовый `docker-compose.yml` с **Qdrant** (`mem_limit: 2g`, персистентный volume `./data/qdrant`) и каркасом `pob2-worker`.
-- Подключить и проверить Windows GPU-сервер эмбеддингов (`llama-server.exe` Vulkan или LM Studio с `intfloat/multilingual-e5-large` `Q8_0`/`F16`) из WSL2 по `/v1/embeddings`.
-- Создать `AGENTS.md` (базовые правила работы).
-- **DoD:** `docker compose up -d qdrant` отвечает `200 OK`; `POST /v1/embeddings` на RX 7800 XT из WSL2 возвращает 1024-dim вектор < 50 мс; оба upstream-репозитория в `vendor/` обновляются по `git pull`.
-
-### Фаза 1: LuaJIT ETL, SQLite + FTS5 и Аудит «красных» модов
-- Собрать Docker-образ `pob2-worker` (LuaJIT 2.1 + `luautf8`/`luasocket`/`dkjson`, read-only монтирование `vendor/PathOfBuilding-PoE2`).
-- Написать `engine/lua/export_data.lua`: полный экспорт уников, баз, скиллов, саппортов, аффиксов, рун, soul cores, чармов, liquid emotions, дерева `1_0` + прогон каждой строки мода через `ModParser.lua` (`SUPPORTED` / `PARTIAL` / `UNSUPPORTED_EXPLICIT` / `UNSUPPORTED_UNPARSED` + AST).
-- Реализовать Python-индексатор в `SQLite + FTS5 + JSON1` с хешами сущностей и базовым `patch_diff` между снепшотами БД.
-- **DoD:** `workbench sync` выполняет полный ETL → SQLite за < 30 сек; 100% сущностей в БД; сгенерирован отчёт покрытия `ModParser`.
-
-### Фаза 2: Qdrant Hybrid Search, Embedding Eval, Графы, Патчноуты и `poe2-mechanics-mcp`
-- Реализовать индексацию в **Qdrant** (дедупликация travel-нод и тиров аффиксов, префиксы `passage:`/`query:`, Dense `multilingual-e5-large` FP32 + Sparse BM25, SHA-256 инкрементальный кеш).
-- Создать `evals/golden_queries.yaml` (40–60 RU/EN запросов) и `evals/retrieval_eval.py` (Recall@5/15, MRR@10, NDCG@10, latency, throughput) + сравнить `FTS5` vs `Dense` vs `Hybrid` и `F16` vs `Q8_0`.
-- Построить **Граф дерева пассивок** и **Граф взаимодействий механик** (`NetworkX` из `ModParser` AST + `mechanics_taxonomy.yaml`).
-- Реализовать модуль **патчноутов и актуализации** (инжест URL патчноутов → привязка к сущностям → детектор расхождений «Патчноут vs PoB2» → пометка `stale`).
-- Запустить и подключить к Antigravity **`poe2-mechanics-mcp`** + создать скилы `poe2-mechanic-research`, `poe2-patch-sync`, `poe2-embedding-eval`.
-- **DoD:** `retrieval_eval` подтверждает целевой Recall@15 (и зафиксирован отчёт сравнения режимов); на 5 пилотных запросах граф + гибридный поиск возвращают компактные (< 1500 токенов) цепочки синергий; MCP работает в Antigravity IDE.
-
-### Фаза 3: Headless PoB2 Pool и `pob2-engine-mcp`
-- Написать `engine/lua/rpc_worker.lua` (обёртка вокруг `HeadlessWrapper.lua` без изменения upstream-файлов) и пул из 2–4 воркеров в `pob2-worker`.
-- Реализовать `pob2-engine-mcp`: `probe_mechanic`, `build_session`, `build_patch` (delta-only), `sweep_candidates`, `compare_builds`, `inspect_breakdown`, экспорт XML в `Documents/Path of Building (PoE2)/Builds`.
-- Прогнать 5 пилотных проб и сверить цифры с десктопным PoB2 (0% расхождения).
-- **DoD:** все 5 пилотных `probe_mechanic` совпадают с десктопным PoB2; `sweep_candidates` по 30 кандидатам работает < 5 сек; экспортированный XML открывается в PoB2 без ошибок.
-
-### Фаза 4: Фильтр предметов (NeverSink / FilterBlade)
-- Реализовать обязательный `git pull` апстрима `NeverSink-Filter-for-PoE2` с парсингом `CHANGELOG.md` и diff-отчётом.
-- Спроектировать декларативный `filter_overlay.yaml` и неразрушающий компилятор `.filter` + валидатор `BaseType`/`Class` против актуальной SQLite-базы.
-- Добавить скил `.agents/skills/poe2-filter-overlay/SKILL.md` и опциональный экспорт в Windows `Documents\My Games\Path of Exile 2\`.
-- **DoD:** после `git pull` NeverSink фильтр пересобирается одной командой, проходит валидацию баз против БД PoB2 и показывает diff изменений апстрима.
-
-### Фаза 5: Синтез билдов (баланс Защита × ДПС × Удобство), Comfort Score, Кривая прогрессии и опциональная экономика
-- Формализовать профили инвариантов (резисты Ele/Chaos, EHP, Phys/Ele/Chaos MaxHits, Spirit, атрибуты) и **модуль оценки удобства и защиты (`Comfort Score 0–100`)** по 6 осям (1–4 кнопки, AoE/клир, скорость/мобильность, резервация Mana/ES/Life/Spirit, **защитные слои: броня/уклонение/ES/блок/deflection/ward/резисты/ailment-защита**, clunk penalty) в SQLite (`comfort_profiles`, `build_evaluations`, `user_feedback`).
-- Реализовать в `compare_builds` и скиле `.agents/skills/poe2-build-synthesis/SKILL.md` обязательный формат **Кривой прогрессии (`Budget → Comfort Breakpoint → Optimal Endgame`)** с конкретными примерами снаряжения, связок 1–4 скиллов, сметы Spirit-аур/триггеров и привязкой к этапам NeverSink-фильтра.
-- Добавить цикл обратной связи `comfort_feedback` (сохранение реальных впечатлений пользователя после тестов в игре и авто-коррекция весов подбора).
-- *(Опционально)* Подключить read-only адаптер цен `poe.ninja` с SQLite-кешем (только для бюджетной оценки этапов прогрессии, без импорта чужих билдов).
-- **DoD:** выполнен полный цикл от first-principles гипотезы до 3-этапной кривой прогрессии (**Budget → Comfort Breakpoint → Endgame**) с расчётом Comfort Score, конкретными примерами гира/скиллов/аур, валидацией в десктопном PoB2 и адаптивным NeverSink-фильтром.
-
-### Фаза 6: Отложенные QoL-функции
-- Генератор тематических никнеймов персонажей PoE2 (`generate_nickname`) под класс, асценданси и механику билда.
-- Компактные экспорты прогрессии/шпаргалок.
+| Фаза | Содержание | Статус | Что готово для использования после итерации |
+|---|---|---|---|
+| **Фаза 0** | Инфраструктура, Docker Qdrant, `llama-server` (RX 7800 XT), `uv`, `AGENTS.md`, `vendor/` | ✅ **Готово** (`6585919`) | Работающий `Qdrant`, `workbench doctor`, клон PoB2 + NeverSink, правила проекта. |
+| **Фаза 1** | LuaJIT ETL, `SQLite + FTS5 + JSON1`, аудит «красных» модов `ModParser`, `patch_diff` | ✅ **Готово** (`ee6ddbf`) | Полная локальная БД (`20,476` сущностей за `12.1 с`), поиск FTS5 `<2 мс`, отчёт `modparser_audit.md`, дифф патчей. |
+| **Фаза 2** | Qdrant Hybrid Search (`e5-large`), `retrieval_eval`, графы `NetworkX`, патчноуты, `poe2-mechanics-mcp`, 3 Skills | ✅ **Готово** (`bcb99ba`) | Гибридный RU/EN поиск (`Recall@15 = 0.938`, `16.7 мс`), граф дерева (Steiner + Weapon Sets), граф синергий (боевые + защитные слои), инжест патчноутов, MCP-сервер `poe2-mechanics`. |
+| **Фаза 3** | Headless PoB2 Worker Pool (`rpc_worker.lua`), `pob2-engine-mcp`, 6-осевой `Comfort Score`, 5 пилотных проб | ✅ **Готово** *(текущий коммит)* | Реальные расчёты PoB2 (`probe_mechanic`), stateful-сессии с дельтами, параллельный `sweep_candidates` (30 саппортов за `2.73 с`), экспорт `.xml` + Share Code прямо в десктопный PoB2. **Уже можно исследовать механики и собирать наброски билдов!** |
+| **Фаза 4** | Синтез билдов (**Защита × ДПС × Удобство**), `poe2-build-synthesis` skill, Кривая прогрессии (`Budget → Comfort → Endgame`), фидбэк-цикл, опц. цены `poe.ninja` | ⏳ **Следующая (финал ядра)** | Завершённый цикл синтеза 3-этапных билдов с готовыми примерами гира/скиллов/Spirit-аур, учётом обратной связи и валидацией всех инвариантов. |
+| **🏁 РУБЕЖ** | **КОНЕЦ БАЗОВОЙ РАЗРАБОТКИ → ПЕРЕХОД К ИСПОЛЬЗОВАНИЮ ИНСТРУМЕНТА** | 🎯 **Цель** | После завершения Фазы 4 **разработка ядра прекращается** — платформа переходит в рабочий режим для исследований механик PoE2 и создания билдов. |
+| **Фаза 5** | Фильтр предметов (`NeverSink-Filter-for-PoE2` sync, декларативные `filter_overlay.yaml`, валидация `BaseType`) | 🗓️ **Расширение (по запросу)** | Авто-сборка билд-специфичных `.filter` поверх свежих обновлений NeverSink с экспортом в папку PoE2. |
+| **Фаза 6** | Отложенные QoL-функции (генератор никнеймов PoE2 `generate_nickname`, шпаргалки прогрессии) | 🗓️ **Позднее QoL** | Тематический генератор имён персонажей и экспорт компактных чек-листов прогрессии. |
 
 ---
 
-## 6. Зафиксированные решения перед стартом Фазы 0
+### Фаза 0: Инфраструктура, Docker Compose, Эмбеддинг-сервер и Antigravity Rules — ✅ ГОТОВО (`6585919`)
+- Настроена структура репозитория (`src/`, `engine/lua/`, `evals/`, `data/`, `vendor/`, `builds/`, `filters/`, `.agents/skills/`, `AGENTS.md`).
+- Установлен `uv`, склонированы `PathOfBuilding-PoE2` и `NeverSink-Filter-for-PoE2` в `vendor/`.
+- Поднят `docker-compose.yml` с `Qdrant` (`mem_limit: 2g`) и `pob2-worker`, подключён `llama-server.exe` (Vulkan RX 7800 XT).
+- **Что готово после итерации:** воспроизводимая локальная среда, `workbench doctor` (9/9 зелёных проверок, `dim=1024` за `30.4 мс`, RAM WSL2 ~15%).
 
-Все ключевые вопросы согласованы:
-- **Docker WSL2:** проверен и активен (`Docker 29.8.1`, `Compose v5.5.1`).
-- **Векторная БД и модель:** **Qdrant с Day 1** (`2 GiB` cap, FP32 in-memory) + `intfloat/multilingual-e5-large` + `evals/retrieval_eval.py`.
-- **Сервер эмбеддингов:** **`llama-server.exe` (Vulkan на Windows RX 7800 XT)** с обязательным контролем скорости индексации и потребления RAM в WSL2 (при любой просадке скорости или росте RAM в WSL2 — немедленное предупреждение и диагностика; OpenAI `/v1/embeddings` позволяет мгновенно переключиться на LM Studio при желании).
-- **Клиент и кастомизации:** **Antigravity IDE** — 2 MCP-сервера + `AGENTS.md` (Rules) + 5 модульных Skills.
-- **Эргономика и прогрессия:** встроены **Comfort Score (0–100)**, цикл обратной связи от пользователя и **Кривая прогрессии (`Budget → Comfort Breakpoint → Endgame`)** с примерами гира, скиллов (1–4 кнопки) и аур/Spirit.
-- **Пилотные пробы:** 5 разнообразных механик PoE2 (Quarterstaff/Freeze/Charges, Weapon Swap, Conversion, Spirit/Triggers, Red-Mod Boundary).
+### Фаза 1: LuaJIT ETL, SQLite + FTS5 и Аудит «красных» модов — ✅ ГОТОВО (`ee6ddbf`)
+- Реализован `engine/lua/export_data.lua` поверх немодифицированного `HeadlessWrapper.lua` + `ModParser.lua` (`SUPPORTED` / `PARTIAL` / `UNSUPPORTED_*`).
+- Реализованы SQLite + FTS5 (Porter) + JSON1 загрузчик (`etl/loader.py`), движок `patch_diff` (`etl/diff.py`) и CLI (`workbench sync / search / audit / diff`).
+- **Что готово после итерации:** база `data/poe2_workbench.db` (`37 МБ`, `20,476` сущностей, `43,872` мода, обновление за `12.12 с`), поиск `<2 мс` и отчёт покрытия `data/modparser_audit.md`.
 
-**Готово к старту Фазы 0 после подтверждения плана.**
+### Фаза 2: Qdrant Hybrid Search, Embedding Eval, Графы, Патчноуты и `poe2-mechanics-mcp` — ✅ ГОТОВО (`bcb99ba`)
+- Проиндексированы `9,236` высокосигнальных сущностей в **Qdrant** (`intfloat/multilingual-e5-large`, FP32 в RAM, `160 docs/s`, SHA-256 инкрементальный кеш, WSL2 RAM `17.5%`).
+- Реализован `evals/retrieval_eval.py` (24 RU/EN запроса): подтверждён `hybrid` **Recall@15 = `0.938`** (`RU: 0.906`, `EN: 1.000`, `p50 = 16.7 мс`).
+- Построены графы `NetworkX` (`PassiveTreeGraph` с Steiner-роутингом и Weapon Sets + `MechanicsGraph` по боевым и защитным слоям, включая красные моды), инжест патчноутов (`etl/patch_notes.py`), сервер **`poe2-mechanics-mcp`** (8 тулов) и 3 скила Antigravity.
+- **Что готово после итерации:** полноценный first-principles поиск механик и синергий из Antigravity IDE с минимальным расходом токенов.
+
+### Фаза 3: Headless PoB2 Pool и `pob2-engine-mcp` — ✅ ГОТОВО
+- Реализован NDJSON JSON-RPC воркер `engine/lua/rpc_worker.lua`, параллельный пул `PoB2WorkerPool`, stateful-сессии с дельта-ответами (`sessions.py`), базовый 6-осевой оценщик `Comfort Score` (`comfort.py`) и MCP-сервер **`pob2-engine-mcp`** (6 тулов).
+- Пройдены 5 пилотных проб (конверсия PoE2, `Resonance`+`Beacon`, защита `Evasion+ES` vs `Armour`, резервация Spirit, красные моды `Matsya`), параллельный `sweep_candidates` (30 саппортов за `2.73 с`) и `XML <-> share_code` roundtrip (`0.00%` расхождения).
+- **Что готово после итерации:** рабочий headless-симулятор PoB2 в Antigravity, изолированные тесты гипотез, массовые свипы и экспорт валидных `.xml`-билдов прямо в десктопный PoB2.
+
+### Фаза 4: Синтез билдов (баланс Защита × ДПС × Удобство), Comfort Score, Кривая прогрессии и опциональная экономика — ⏳ СЛЕДУЮЩАЯ (ФИНАЛ ЯДРА)
+- Довести профили инвариантов (резисты Ele/Chaos, EHP, Phys/Ele/Chaos MaxHits, Spirit, атрибуты) и **6-осевой `Comfort Score 0–100`** с сохранением оценок в SQLite (`build_evaluations`) и авто-коррекцией весов по `comfort_feedback`.
+- Создать скил `.agents/skills/poe2-build-synthesis/SKILL.md` и генератор отчёта **Кривой прогрессии (`Budget → Comfort Breakpoint → Optimal Endgame`)** с конкретными примерами снаряжения, связок 1–4 скиллов, защитных слоёв и сметы Spirit-аур/триггеров.
+- *(Опционально)* Подключить read-only адаптер цен `poe.ninja` с SQLite-кешем (только для бюджетной оценки этапов прогрессии, без импорта чужих билдов).
+- **DoD и что готово после итерации:** завершён end-to-end цикл от first-principles гипотезы до 3-этапной кривой прогрессии (**Budget → Comfort Breakpoint → Endgame**) с Comfort Score, примерами гира/скиллов/аур и валидацией в десктопном PoB2.
+
+---
+
+> [!IMPORTANT]
+> ### 🏁 Конец базовой разработки (Core Workbench Complete) → Переход к активному использованию
+> После закрытия **Фазы 4** разработка основной платформы **завершается**: у вас полностью готова исследовательская лаборатория PoE2 (поиск + графы + аудит красных модов + headless PoB2 симулятор + синтез 3-этапных билдов + обновление по патчам).
+> **Дальше мы переходим в режим реального использования инструмента** — исследуем механики, проверяем идеи в `probe_mechanic`, собираем и тестируем собственные билды в PoE2. Фазы 5 и 6 подключаются по мере необходимости как независимые модули-расширения.
+
+---
+
+### Фаза 5: Фильтр предметов (NeverSink / FilterBlade) — 🗓️ РАСШИРЕНИЕ ПОСЛЕ ЗАПУСКА
+- Реализовать обязательный `git pull` апстрима `NeverSink-Filter-for-PoE2` с парсингом `CHANGELOG.md` и diff-отчётом.
+- Спроектировать декларативный `filter_overlay.yaml` (с привязкой к этапам Budget / Endgame) и неразрушающий компилятор `.filter` + валидатор `BaseType`/`Class` против актуальной SQLite-базы.
+- Добавить скил `.agents/skills/poe2-filter-overlay/SKILL.md` и экспорт в Windows `Documents\My Games\Path of Exile 2\`.
+- **DoD и что готово после итерации:** после `git pull` NeverSink билд-фильтр пересобирается одной командой, проходит валидацию баз против БД PoB2 и показывает diff изменений апстрима.
+
+### Фаза 6: Отложенные QoL-функции — 🗓️ ПОЗДНЕЕ QoL
+- Генератор тематических никнеймов персонажей PoE2 (`generate_nickname`) под класс, асценданси и механику билда.
+- Компактные экспорты прогрессии/шпаргалок.
+- **Что готово после итерации:** быстрая генерация валидных по правилам PoE2 никнеймов и шпаргалок для старта лиги.
+
+---
+
+## 6. Зафиксированные решения
+
+Все ключевые архитектурные решения закреплены и реализованы в коде:
+- **Docker WSL2:** `Docker 29.8.1`, `Compose v5.5.1`.
+- **Векторная БД и модель:** **Qdrant** (`2 GiB` cap, FP32 in-memory, ~17% WSL2 RAM) + `intfloat/multilingual-e5-large` + `evals/retrieval_eval.py`.
+- **Сервер эмбеддингов:** **`llama-server.exe` (Vulkan на Windows RX 7800 XT)** (`160 docs/s`, `p50 = 16.7 мс`).
+- **Клиент и кастомизации:** **Antigravity IDE** — 2 MCP-сервера (`poe2-mechanics`, `pob2-engine`) + `AGENTS.md` + модульные `.agents/skills/`.
+- **Приоритет синтеза:** баланс **Защита × ДПС × Удобство**, 6-осевой **Comfort Score (0–100)**, петля обратной связи и **Кривая прогрессии (`Budget → Comfort Breakpoint → Endgame`)**.

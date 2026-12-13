@@ -8,6 +8,15 @@
         "/home/qq/git/rensg/poe2-buld-planner",
         "poe2-mechanics-mcp"
       ]
+    },
+    "pob2-engine": {
+      "command": "/home/qq/.local/bin/uv",
+      "args": [
+        "run",
+        "--directory",
+        "/home/qq/git/rensg/poe2-buld-planner",
+        "pob2-engine-mcp"
+      ]
     }
   }
 }

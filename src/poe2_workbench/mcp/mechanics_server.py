@@ -15,6 +15,15 @@ from poe2_workbench.db.schema import connect_db, ensure_schema
 from poe2_workbench.doctor import _read_meminfo_gib
 from poe2_workbench.etl.diff import diff_sqlite_snapshots
 from poe2_workbench.etl.patch_notes import get_patch_note_alerts, ingest_patch_notes
+from poe2_workbench.filters import (
+    FilterOverlaySpec,
+    compile_filter_overlay,
+    draft_overlay_from_build_xml,
+    list_neversink_catalog,
+    load_overlay_yaml,
+    sync_neversink,
+    validate_overlay,
+)
 from poe2_workbench.graphs.mechanics_graph import MechanicsGraph
 from poe2_workbench.graphs.tree_graph import PassiveTreeGraph
 from poe2_workbench.search.hybrid import HybridSearcher
@@ -494,6 +503,107 @@ def research_ledger(
     con.close()
     return {
         "error": f"Unknown action {action!r}. Use list, search, save, comfort_feedback, or get_comfort_profile."
+    }
+
+
+@mcp.tool()
+def filter_manager(
+    action: str,
+    overlay: dict[str, Any] | None = None,
+    yaml_path: str | None = None,
+    build_xml_path: str | None = None,
+    build_name: str | None = None,
+    stage: str = "endgame",
+    strictness: str | None = None,
+    style: str = "DEFAULT",
+    output_dir: str | None = None,
+    export_to_poe2: bool = False,
+    pull: bool = True,
+    compile_after_draft: bool = False,
+) -> dict[str, Any]:
+    """Manage NeverSink PoE2 loot filter overlays (non-destructive on top of vendor NeverSink).
+
+    Actions:
+    - `catalog`: list available NeverSink strictness tiers, styles, version, and commit.
+    - `sync`: git pull --ff-only on NeverSink upstream + structured CHANGELOG diff.
+    - `validate`: validate an overlay dict or YAML file against SQLite BaseTypes, Uniques & NeverSink Classes.
+    - `compile` / `build_overlay`: validate & compile `.filter` into `output_dir` (and optionally Windows PoE2 folder).
+    - `draft_from_build`: inspect a PoB2 XML build file and auto-draft a stage-specific overlay (`budget|comfort|endgame`).
+    """
+    cfg = _cfg()
+    if action == "catalog":
+        return list_neversink_catalog(cfg.neversink_repo_dir)
+
+    if action == "sync":
+        return sync_neversink(cfg.neversink_repo_dir, pull=pull).to_dict()
+
+    if action == "draft_from_build":
+        if not build_xml_path:
+            return {"error": "Provide `build_xml_path` (e.g. builds/2026-.../MyBuild.xml)"}
+        xml_file = Path(build_xml_path)
+        if not xml_file.is_file():
+            return {"error": f"Build XML not found: {build_xml_path}"}
+        norm_stage = stage if stage in ("budget", "comfort", "endgame") else "endgame"
+        spec = draft_overlay_from_build_xml(
+            xml_file.read_text(encoding="utf-8", errors="replace"),
+            build_name=build_name or xml_file.stem,
+            stage=norm_stage,  # type: ignore[arg-type]
+            strictness=strictness,
+            style=style,
+            sqlite_path=cfg.sqlite_path,
+        )
+        validation = validate_overlay(
+            spec,
+            sqlite_path=cfg.sqlite_path,
+            neversink_repo_dir=cfg.neversink_repo_dir,
+        )
+        out: dict[str, Any] = {
+            "draft_overlay": spec.model_dump(exclude_none=True),
+            "validation": validation.to_dict(),
+        }
+        if compile_after_draft and validation.valid:
+            target_dir = Path(output_dir) if output_dir else xml_file.parent
+            compiled = compile_filter_overlay(
+                spec,
+                sqlite_path=cfg.sqlite_path,
+                neversink_repo_dir=cfg.neversink_repo_dir,
+                output_dir=target_dir,
+                export_to_poe2=export_to_poe2,
+                poe2_win_filter_dir=cfg.poe2_win_filter_dir,
+            )
+            out["compiled"] = compiled.to_dict()
+        return out
+
+    if action in ("validate", "compile", "build_overlay"):
+        if overlay is not None:
+            spec = FilterOverlaySpec.model_validate(overlay)
+        elif yaml_path:
+            spec = load_overlay_yaml(Path(yaml_path))
+        else:
+            return {"error": "Provide either `overlay` dict or `yaml_path` to a filter_overlay.yaml"}
+
+        if action == "validate":
+            return validate_overlay(
+                spec,
+                sqlite_path=cfg.sqlite_path,
+                neversink_repo_dir=cfg.neversink_repo_dir,
+            ).to_dict()
+
+        target_dir = Path(output_dir) if output_dir else Path("filters/out")
+        compiled = compile_filter_overlay(
+            spec,
+            sqlite_path=cfg.sqlite_path,
+            neversink_repo_dir=cfg.neversink_repo_dir,
+            output_dir=target_dir,
+            export_to_poe2=export_to_poe2,
+            poe2_win_filter_dir=cfg.poe2_win_filter_dir,
+        )
+        return compiled.to_dict()
+
+    return {
+        "error": (
+            f"Unknown action {action!r}. Use catalog, sync, validate, compile, build_overlay, or draft_from_build."
+        )
     }
 
 

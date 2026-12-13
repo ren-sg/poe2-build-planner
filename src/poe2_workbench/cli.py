@@ -245,3 +245,114 @@ def patch_notes_cmd(
         f"{res.unique_entities_affected} unique entities, "
         f"{len(res.stale_ledger_ids)} ledger entries flagged stale."
     )
+
+
+@app.command("filter-sync")
+def filter_sync_cmd(
+    pull: bool = typer.Option(True, "--pull/--no-pull", help="Run git pull --ff-only on NeverSink upstream."),
+) -> None:
+    """Sync upstream NeverSink-Filter-for-PoE2 and display structured changelog diff."""
+    from poe2_workbench.filters import sync_neversink
+
+    cfg = get_settings()
+    res = sync_neversink(cfg.neversink_repo_dir, pull=pull)
+    table = Table(title=f"NeverSink Sync (v{res.latest_version} @ {res.new_commit})")
+    table.add_column("Field", style="bold")
+    table.add_column("Value")
+    table.add_row("Commit", f"{res.old_commit} -> {res.new_commit} (updated={res.updated})")
+    table.add_row("Strictness", ", ".join(res.available_strictness))
+    table.add_row("Styles", ", ".join(res.available_styles))
+    table.add_row("Changed files", str(len(res.changed_files)))
+    console.print(table)
+    for rel in res.new_releases[:2]:
+        console.print(f"[bold cyan]Version {rel.version}[/bold cyan] {rel.title}")
+        for ch in rel.changes[:8]:
+            console.print(f"  - {ch}")
+
+
+@app.command("filter-validate")
+def filter_validate_cmd(
+    overlay_yaml: Path = typer.Argument(..., exists=True, help="Path to filter_overlay.yaml"),
+) -> None:
+    """Validate a filter_overlay.yaml against SQLite PoB2 BaseTypes/Uniques and NeverSink Classes."""
+    from poe2_workbench.filters import load_overlay_yaml, validate_overlay
+
+    cfg = get_settings()
+    spec = load_overlay_yaml(overlay_yaml)
+    rep = validate_overlay(
+        spec,
+        sqlite_path=cfg.sqlite_path,
+        neversink_repo_dir=cfg.neversink_repo_dir,
+    )
+    status = "[green]VALID[/green]" if rep.valid else "[red]INVALID[/red]"
+    console.print(
+        f"Overlay '{spec.name}' ({spec.stage}): {status} "
+        f"(bases={rep.validated_base_types}, classes={rep.validated_classes}, uniques={len(rep.resolved_uniques)})"
+    )
+    for w in rep.warnings:
+        console.print(f"[yellow]WARN: {w}[/yellow]")
+    for e in rep.errors:
+        console.print(f"[red]ERR: {e}[/red]")
+    if not rep.valid:
+        raise typer.Exit(code=1)
+
+
+@app.command("filter-compile")
+def filter_compile_cmd(
+    overlay_yaml: Path | None = typer.Option(None, "--overlay", "-f", help="Path to filter_overlay.yaml"),
+    from_build: Path | None = typer.Option(None, "--from-build", "-b", help="Auto-draft & compile from a PoB2 .xml build"),
+    stage: str = typer.Option("endgame", "--stage", "-s", help="Progression stage: budget | comfort | endgame"),
+    strictness: str | None = typer.Option(None, "--strictness", help="Override NeverSink strictness (e.g. 3-STRICT)"),
+    style: str = typer.Option("DEFAULT", "--style", help="NeverSink style (DEFAULT, DARKMODE, VAAL, ...)"),
+    out_dir: Path | None = typer.Option(None, "--out-dir", "-o", help="Output directory (defaults to build dir or filters/out)"),
+    export_win: bool = typer.Option(False, "--export-win", help="Also copy compiled .filter to Windows PoE2 folder"),
+) -> None:
+    """Compile a validated NeverSink `.filter` overlay from YAML or a PoB2 XML build."""
+    from poe2_workbench.filters import (
+        compile_filter_overlay,
+        draft_overlay_from_build_xml,
+        load_overlay_yaml,
+    )
+
+    cfg = get_settings()
+    if overlay_yaml is not None:
+        spec = load_overlay_yaml(overlay_yaml)
+        if strictness:
+            spec.strictness = strictness
+        if style != "DEFAULT":
+            spec.style = style
+        target_dir = out_dir or Path("filters/out")
+    elif from_build is not None:
+        if not from_build.is_file():
+            console.print(f"[red]Build XML not found: {from_build}[/red]")
+            raise typer.Exit(code=1)
+        norm_stage = stage if stage in ("budget", "comfort", "endgame") else "endgame"
+        spec = draft_overlay_from_build_xml(
+            from_build.read_text(encoding="utf-8", errors="replace"),
+            build_name=from_build.stem,
+            stage=norm_stage,  # type: ignore[arg-type]
+            strictness=strictness,
+            style=style,
+            sqlite_path=cfg.sqlite_path,
+        )
+        target_dir = out_dir or from_build.parent
+    else:
+        console.print("[red]Provide either --overlay <yaml> or --from-build <xml>[/red]")
+        raise typer.Exit(code=1)
+
+    res = compile_filter_overlay(
+        spec,
+        sqlite_path=cfg.sqlite_path,
+        neversink_repo_dir=cfg.neversink_repo_dir,
+        output_dir=target_dir,
+        export_to_poe2=export_win,
+        poe2_win_filter_dir=cfg.poe2_win_filter_dir,
+    )
+    console.print(
+        f"[green]Compiled {res.name} ({res.stage})[/green] on NeverSink v{res.neversink_version} "
+        f"[{res.strictness} / {res.style}] ({res.rules_generated} overlay rules):"
+    )
+    for wf in res.written_files:
+        console.print(f"  - {wf}")
+    for w in res.validation.warnings:
+        console.print(f"[yellow]WARN: {w}[/yellow]")

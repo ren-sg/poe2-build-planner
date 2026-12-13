@@ -262,7 +262,7 @@ flowchart TB
 | **Фаза 3** | Headless PoB2 Worker Pool (`rpc_worker.lua`), `pob2-engine-mcp`, 6-осевой `Comfort Score`, 5 пилотных проб | ✅ **Готово** (`e92b704`) | Реальные расчёты PoB2 (`probe_mechanic`), stateful-сессии с дельтами, параллельный `sweep_candidates` (30 саппортов за `2.73 с`), экспорт `.xml` + Share Code прямо в десктопный PoB2. |
 | **Фаза 4** | Синтез билдов (**Защита × ДПС × Удобство**), настраиваемые веса триады, `Full DPS`, **Quest Rewards**, импорт URL (`poe.ninja/poe2/pob/...`, `pobb.in/...`), `poe2-build-synthesis` skill | ✅ **Готово** *(финал ядра)* | Импорт любых PoB2-ссылок как бенчмарков, учёт всех 17 Quest Rewards и полного бюджета пассивок, настраиваемые веса `DPS / Defense / Comfort` (`set_weights` + `compare_builds`), разделение активных кнопок и пассивных Spirit-баффов, скил `poe2-build-synthesis`. |
 | **🏁 РУБЕЖ** | **КОНЕЦ БАЗОВОЙ РАЗРАБОТКИ → ПЕРЕХОД К ИСПОЛЬЗОВАНИЮ ИНСТРУМЕНТА** | ✅ **ДОСТИГНУТ** | **Ядро платформы полностью готово — разработка остановлена, работаем в режиме исследования механик и сборки билдов PoE2!** |
-| **Фаза 5** | Фильтр предметов (`NeverSink-Filter-for-PoE2` sync, декларативные `filter_overlay.yaml`, валидация `BaseType`) | 🗓️ **Расширение (по запросу)** | Авто-сборка билд-специфичных `.filter` поверх свежих обновлений NeverSink с экспортом в папку PoE2. |
+| **Фаза 5** | Фильтр предметов (`NeverSink-Filter-for-PoE2` sync, декларативные `filter_overlay.yaml`, валидация `BaseType`/`Class`) | ✅ **Готово** | `filter_manager` MCP + `workbench filter-sync/validate/compile`, авто-драфт из PoB2 XML, валидация по SQLite + NeverSink, неразрушающая сборка `.filter` и экспорт в PoE2, скил `poe2-filter-overlay`. |
 | **Фаза 6** | Отложенные QoL-функции (генератор никнеймов PoE2 `generate_nickname`, шпаргалки прогрессии) | 🗓️ **Позднее QoL** | Тематический генератор имён персонажей и экспорт компактных чек-листов прогрессии. |
 
 ---
@@ -305,11 +305,11 @@ flowchart TB
 
 ---
 
-### Фаза 5: Фильтр предметов (NeverSink / FilterBlade) — 🗓️ РАСШИРЕНИЕ ПОСЛЕ ЗАПУСКА
-- Реализовать обязательный `git pull` апстрима `NeverSink-Filter-for-PoE2` с парсингом `CHANGELOG.md` и diff-отчётом.
-- Спроектировать декларативный `filter_overlay.yaml` (с привязкой к этапам Budget / Endgame) и неразрушающий компилятор `.filter` + валидатор `BaseType`/`Class` против актуальной SQLite-базы.
-- Добавить скил `.agents/skills/poe2-filter-overlay/SKILL.md` и экспорт в Windows `Documents\My Games\Path of Exile 2\`.
-- **DoD и что готово после итерации:** после `git pull` NeverSink билд-фильтр пересобирается одной командой, проходит валидацию баз против БД PoB2 и показывает diff изменений апстрима.
+### Фаза 5: Фильтр предметов (NeverSink / FilterBlade) + Тюнинг Configuration Tab — ✅ ГОТОВО
+- В `engine/lua/rpc_worker.lua`, `sessions.py` и `pob2-engine-mcp` добавлена полноценная работа со страницей **Configuration** (`get_config` по всем видимым секциям `General`/`When in Combat`/`For Effective DPS`/`Skill Options`/`Enemy Stats`/`Quest Rewards`, пресеты боссов `pinnacle_boss`/`uber_pinnacle`/`standard_boss`/`mapping`, `config_summary` и `config_parity_warning` в `compare_builds`).
+- Папка `builds/` выведена из git (`.gitignore`: `builds/*`, `!builds/.gitkeep`), а экспорт билдов автоматически сортируется по каталогам с меткой времени `builds/YYYY-MM-DD_HH-MM_<slug>/` (+ `scorecard.json`).
+- Реализован модуль `src/poe2_workbench/filters/` (`neversink.py`, `overlay.py`): синхронизация апстрима `NeverSink-Filter-for-PoE2` (`git pull --ff-only` + парсер `CHANGELOG.md` и diff), декларативная схема `filter_overlay.yaml` (под этапы `budget` / `comfort` / `endgame` с авто-резолвом уников в `BaseType`), валидатор `BaseType`/`Class` против SQLite + NeverSink, неразрушающий компилятор поверх waypoint `c0.start`, авто-драфт оверлея из PoB2 XML, MCP-инструмент `filter_manager`, CLI `workbench filter-sync/validate/compile` и скил `.agents/skills/poe2-filter-overlay/SKILL.md`.
+- **Что готово после итерации:** полный тюнинг PoB2 Configuration Tab наравне с внешними билдами, аккуратное хранение сборок по времени вне git и автоматическая валидируемая генерация NeverSink `.filter` под любой этап билда.
 
 ### Фаза 6: Отложенные QoL-функции — 🗓️ ПОЗДНЕЕ QoL
 - Генератор тематических никнеймов персонажей PoE2 (`generate_nickname`) под класс, асценданси и механику билда.

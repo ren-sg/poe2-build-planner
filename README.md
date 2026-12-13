@@ -14,8 +14,9 @@
 | **Фаза 1** — LuaJIT ETL + SQLite | ✅ Готово | Выгрузка `20,476` сущностей и `43,872` модов за ~12 с, FTS5 поиск `<2 мс`, аудит красных модов `ModParser`, `patch_diff`. |
 | **Фаза 2** — Qdrant + Графы + MCP | ✅ Готово | Гибридный RU/EN поиск (`intfloat/multilingual-e5-large`, `Recall@15 = 0.938`, `16.7 мс`), графы `NetworkX` (дерево + синергии), патчноуты, `poe2-mechanics-mcp`, 3 Antigravity Skills. |
 | **Фаза 3** — Headless PoB2 + MCP | ✅ Готово | Пул LuaJIT-воркеров (`rpc_worker.lua`), `pob2-engine-mcp` (`probe_mechanic`, stateful-сессии с дельтами, параллельный `sweep_candidates`, 6-осевой `Comfort Score`), прямой экспорт `.xml` в десктопный PoB2. |
-| **Фаза 4** — Синтез билдов (финал ядра) | ✅ Готово | Импорт URL (`poe.ninja/poe2/pob/...`, `pobb.in/...`), все 17 **Quest Rewards**, контроль полного бюджета пассивок, `Full DPS` калибровка, **настраиваемые веса триады `DPS / Defense / Comfort`**, скил `poe2-build-synthesis`. **🏁 Базовая разработка завершена — переходим к использованию!** |
-| **Фазы 5–6** — Фильтры NeverSink и QoL | 🗓️ По запросу | Неразрушающие оверлеи NeverSink `.filter`, валидация баз и генератор никнеймов PoE2. |
+| **Фаза 4** — Синтез билдов (финал ядра) | ✅ Готово | Импорт URL (`poe.ninja/poe2/pob/...`, `pobb.in/...`), полноценная работа со страницей **Configuration** (`get_config`, `set_config` пресеты боссов и честные боевые условия), все 17 **Quest Rewards**, контроль полного бюджета пассивок, `Full DPS` калибровка, **настраиваемые веса триады `DPS / Defense / Comfort`**, сортировка билдов в `builds/YYYY-MM-DD_HH-MM_<slug>/` (вне git), скил `poe2-build-synthesis`. |
+| **Фаза 5** — Фильтры NeverSink | ✅ Готово | Синхронизация апстрима `NeverSink-Filter-for-PoE2` + `CHANGELOG` diff, декларативные `filter_overlay.yaml` (`budget`/`comfort`/`endgame`), валидация `BaseType`/уников/`Class` по SQLite + NeverSink, неразрушающий компилятор `.filter` + экспорт в PoE2, MCP `filter_manager`, скил `poe2-filter-overlay`. |
+| **Фаза 6** — Отложенные QoL | 🗓️ По запросу | Тематический генератор никнеймов PoE2 и шпаргалки прогрессии. |
 
 ---
 
@@ -54,15 +55,22 @@
 - **Импорт любой ссылки PoB2 как бенчмарка:** `build_session(action="load", xml_or_code="https://poe.ninja/poe2/pob/2835c")` (также поддерживаются `pobb.in`, `maxroll.gg/poe2/pob`, `pob.codes`, `poe2db.tw`, `pastebin`, `rentry`, Share Code и XML).
 - **Настройка весов приоритета:** можно задать любые веса под свой стиль, например:
   *«Установи веса триады: 50% ДПС, 30% защита, 20% удобство и целевой Full DPS 2 млн»* → сохраняется через `research_ledger(action="set_weights")` или передаётся напрямую в `compare_builds(triad_weights=...)`.
-- **Полное дерево + Quest Rewards:** скил `poe2-build-synthesis` контролирует распределение полного бюджета очков пассивок под уровень, включает все 17 Quest Rewards (акты 1–4 + Interludes), считает `Full DPS` и различает реальные активные кнопки (1–4) от пассивных Spirit-баффов.
+- **Страница Configuration PoB2 + Quest Rewards + полное дерево:** агент интроспектирует все видимые настройки вкладки Configuration (`General`, `When in Combat`, `For Effective DPS`, `Skill Options`, `Enemy Stats`, `Quest Rewards`) через `build_session(action="get_config")`, применяет стандартизованные пресеты боссов (`pinnacle_boss` / `mapping`) и честные боевые флаги (только то, что билд реально генерирует), контролирует полный бюджет пассивок и включает все 17 Quest Rewards.
+- **Сравнение на равных:** `compare_builds` выводит `config_summary` каждого билда и предупреждает (`config_parity_warning`), если сравниваемые билды используют разные пресеты босса.
 - **Обратная связь после игры:** *«Сохрани в `comfort_feedback`: на боссах не хватает мана-сустейна, хочется меньше кнопок»* — сохраняется в SQLite и учитывается в следующих сборках.
 
-### Сценарий 3: CLI-команды (если нужно вручную из терминала)
+### Сценарий 3: Билд-специфичный фильтр предметов (NeverSink Overlay)
+- **Синхронизация апстрима:** `filter_manager(action="sync")` или `uv run workbench filter-sync` — делает `git pull --ff-only` на `vendor/NeverSink-Filter-for-PoE2` и показывает diff `CHANGELOG.md`.
+- **Авто-генерация из билда:** `filter_manager(action="draft_from_build", build_xml_path="builds/<дата>_<имя>/<имя>.xml", stage="endgame", compile_after_draft=True, export_to_poe2=True)` — извлекает базы и целевые уники билда, валидирует `BaseType` и `Class` по SQLite + NeverSink и собирает `.filter` неразрушающим образом (не трогая `vendor/`).
+
+### Сценарий 4: CLI-команды (если нужно вручную из терминала)
 ```bash
 uv run workbench doctor                                  # Проверка сервисов и RAM WSL2
 uv run workbench search "заморозка и смена оружия" -n 10 # Гибридный RU/EN поиск
 uv run workbench graph Evasion EnergyShield Deflection   # Граф синергий (боевые и защитные слои)
 uv run workbench audit                                   # Отчёт покрытия ModParser (красные моды)
+uv run workbench filter-sync                             # Обновить NeverSink + показать CHANGELOG
+uv run workbench filter-compile --from-build builds/.../MyBuild.xml --stage endgame --export-win
 make eval                                                # Бенчмарк Recall@5/15, MRR, NDCG, latency
 ```
 
@@ -71,7 +79,7 @@ make eval                                                # Бенчмарк Reca
 ## Как проверить экспортированный билд в десктопном Path of Building 2
 
 При вызове `build_session(action="export", to_windows_pob2=True)` билд сохраняется **сразу в два места**:
-1. В репозиторий: `builds/<имя>.xml`
+1. Локально (вне git) в каталог с привязкой ко времени: `builds/YYYY-MM-DD_HH-MM_<имя>/<имя>.xml` (+ `<имя>_scorecard.json` и опционально `<имя>_<stage>.filter`)
 2. Прямо в папку вашего Windows Path of Building 2: `C:\Users\qq\Documents\Path of Building (PoE2)\Builds\<имя>.xml`
 
 ### Способ 1 — открыть напрямую (1 клик)

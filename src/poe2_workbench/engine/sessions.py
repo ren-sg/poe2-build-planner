@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +31,29 @@ class BuildSession:
     xml: str
     scorecard: dict[str, Any]
     notes: list[str] = field(default_factory=list)
+
+
+def sanitize_build_slug(name: str) -> str:
+    """Turn a build name into a safe filesystem slug."""
+    cleaned = re.sub(r"[^\w\-]+", "_", name.strip(), flags=re.ASCII).strip("_")
+    return cleaned or "WorkbenchBuild"
+
+
+def make_timestamped_build_dir(
+    build_name: str,
+    *,
+    base_dir: Path = Path("builds"),
+    timestamp: datetime | None = None,
+) -> Path:
+    """Create a unique timestamped directory `builds/YYYY-MM-DD_HH-MM_<slug>/`."""
+    ts = timestamp or datetime.now()
+    slug = sanitize_build_slug(build_name)
+    stamp = ts.strftime("%Y-%m-%d_%H-%M")
+    candidate = base_dir / f"{stamp}_{slug}"
+    if candidate.exists():
+        candidate = base_dir / f"{ts.strftime('%Y-%m-%d_%H-%M-%S')}_{slug}"
+    candidate.mkdir(parents=True, exist_ok=True)
+    return candidate
 
 
 def _flatten_metrics(scorecard: dict[str, Any]) -> dict[str, float]:
@@ -151,6 +177,26 @@ class BuildSessionManager:
     def close_session(self, session_id: str) -> bool:
         return self.sessions.pop(session_id, None) is not None
 
+    def get_config(
+        self,
+        session_id: str,
+        *,
+        only_shown: bool = True,
+        only_non_default: bool = False,
+        sections: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Inspect PoB2 Configuration Tab options (General, When in Combat, Effective DPS, Skill Options, Enemy Stats)."""
+        sess = self.get(session_id)
+        return self.pool.call(
+            "get_config",
+            {
+                "base_xml": sess.xml,
+                "only_shown": only_shown,
+                "only_non_default": only_non_default,
+                "sections": sections or [],
+            },
+        )
+
     def patch(
         self,
         session_id: str,
@@ -257,6 +303,7 @@ class BuildSessionManager:
                 target_full_dps=target_full_dps,
             )
             ch = sc["character"]
+            cfg_meta = sc.get("config") or {}
             rows.append(
                 {
                     "session_id": sid,
@@ -268,6 +315,12 @@ class BuildSessionManager:
                     "active_buttons": ch.get("active_buttons", ch.get("skill_groups", 0)),
                     "passive_spirit_groups": ch.get("passive_spirit_groups", 0),
                     "main_skill": ch["main_skill"],
+                    "config_summary": {
+                        "enemy_is_boss": cfg_meta.get("enemy_is_boss"),
+                        "enemy_level": cfg_meta.get("enemy_level"),
+                        "quest_rewards": f"{cfg_meta.get('quest_rewards_configured', 0)}/{cfg_meta.get('quest_rewards_total', 17)}",
+                        "active_combat_options": cfg_meta.get("active_options") or {},
+                    },
                     "full_dps": sc["offence"]["full_dps"],
                     "combined_dps": sc["offence"]["combined_dps"],
                     "total_ehp": sc["defence"]["total_ehp"],
@@ -295,7 +348,18 @@ class BuildSessionManager:
                 }
             )
         rows.sort(key=lambda r: r["overall_triad_score"], reverse=True)
-        return {"comparison": rows}
+        boss_modes = {
+            r["config_summary"]["enemy_is_boss"]
+            for r in rows
+            if r.get("config_summary", {}).get("enemy_is_boss") is not None
+        }
+        out: dict[str, Any] = {"comparison": rows}
+        if len(boss_modes) > 1:
+            out["config_parity_warning"] = (
+                f"Compared builds use different Enemy Boss presets ({sorted(boss_modes)}). "
+                "Align `enemyIsBoss` via `set_config(preset='pinnacle_boss')` for an apples-to-apples DPS comparison."
+            )
+        return out
 
     def export(
         self,
@@ -305,17 +369,32 @@ class BuildSessionManager:
         local_path: Path | None = None,
         filename: str | None = None,
         include_share_code: bool = True,
+        builds_root: Path = Path("builds"),
+        write_scorecard_json: bool = True,
     ) -> dict[str, Any]:
         sess = self.get(session_id)
-        safe_name = (filename or sess.name).replace("/", "_").replace(" ", "_")
-        if not safe_name.endswith(".xml"):
-            safe_name += ".xml"
+        stem = sanitize_build_slug((filename or sess.name).removesuffix(".xml"))
+        safe_name = f"{stem}.xml"
 
         out_files: list[str] = []
-        target_local = local_path or (Path("builds") / safe_name)
-        target_local.parent.mkdir(parents=True, exist_ok=True)
+        if local_path is not None:
+            target_local = local_path
+            target_local.parent.mkdir(parents=True, exist_ok=True)
+            build_dir = target_local.parent
+        else:
+            build_dir = make_timestamped_build_dir(stem, base_dir=builds_root)
+            target_local = build_dir / safe_name
+
         target_local.write_text(sess.xml, encoding="utf-8")
         out_files.append(str(target_local))
+
+        if write_scorecard_json:
+            sc_path = build_dir / f"{stem}_scorecard.json"
+            sc_path.write_text(
+                json.dumps(sess.scorecard, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            out_files.append(str(sc_path))
 
         if to_windows_pob2 and self.settings.pob2_win_builds_dir.is_dir():
             win_target = self.settings.pob2_win_builds_dir / safe_name
@@ -325,6 +404,7 @@ class BuildSessionManager:
         result: dict[str, Any] = {
             "session_id": session_id,
             "name": sess.name,
+            "build_dir": str(build_dir),
             "written_files": out_files,
             "xml_bytes": len(sess.xml.encode("utf-8")),
         }

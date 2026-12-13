@@ -19,6 +19,33 @@ end
 
 dofile("HeadlessWrapper.lua")
 local dkjson = require("dkjson")
+local configOptionsList = require("Modules.ConfigOptions")
+
+local function stripColorCodes(s)
+	if not s then return "" end
+	return tostring(s):gsub("%^x%x%x%x%x%x%x", ""):gsub("%^%d", ""):gsub("^%s+", ""):gsub("%s+$", "")
+end
+
+-- Build lookup tables for PoB2 Configuration Tab introspection & validation
+local configMetaByVar = {}
+do
+	local curSection = "General"
+	for _, vd in ipairs(configOptionsList or {}) do
+		if vd.section then
+			curSection = stripColorCodes(vd.section)
+		elseif vd.var then
+			configMetaByVar[vd.var] = {
+				var = vd.var,
+				section = curSection,
+				type = vd.type,
+				label = stripColorCodes(vd.label or vd.var),
+				list = vd.list,
+				defaultIndex = vd.defaultIndex,
+				defaultState = vd.defaultState,
+			}
+		end
+	end
+end
 
 -- ---------------------------------------------------------------------------
 -- Helpers: JSON sanitation, lookups, recalculation, compact scorecard
@@ -233,6 +260,47 @@ local function extractScorecard()
 	local lvl = build.characterLevel or 1
 	local maxPassivePoints = math.min(123, math.max(0, (lvl - 1) + 24))
 
+	-- Compact Configuration Tab summary (boss preset, non-default combat flags, quest rewards)
+	local cfgInput = (build.configTab and build.configTab.input) or {}
+	local cfgSet = build.configTab and build.configTab.configSets and build.configTab.configSets[build.configTab.activeConfigSetId]
+	local activeOpts = {}
+	local activeOptCount = 0
+	for var, val in pairs(cfgInput) do
+		if type(var) == "string" and not var:match("^quest") and var ~= "customMods" and var ~= "enemyIsBoss" and var ~= "enemyLevel" and var ~= "resistancePenalty" then
+			local def = build.configTab and build.configTab.defaultState and build.configTab.defaultState[var]
+			if val ~= nil and val ~= false and val ~= "" and val ~= def then
+				activeOpts[var] = sanitize(val, 2)
+				activeOptCount = activeOptCount + 1
+			end
+		end
+	end
+	local qTotal, qSet = 0, 0
+	local qUnset = {}
+	for _, quest in ipairs(data.questRewards or {}) do
+		if quest.useConfig ~= false then
+			qTotal = qTotal + 1
+			local qk = "quest" .. quest.Description .. quest.Area .. quest.Info
+			local qv = cfgInput[qk]
+			if qv and qv ~= false and qv ~= "Nothing" and qv ~= "" then
+				qSet = qSet + 1
+			else
+				qUnset[#qUnset + 1] = quest.Description .. ": " .. quest.Area .. " (" .. quest.Info .. ")"
+			end
+		end
+	end
+	local customLines = 0
+	if cfgSet and cfgSet.customModsList then
+		for _, blk in ipairs(cfgSet.customModsList) do
+			if blk.enabled ~= false and blk.text and blk.text ~= "" then
+				for ln in tostring(blk.text):gmatch("[^\r\n]+") do
+					if ln:match("%S") and not ln:match("^%s*#") then
+						customLines = customLines + 1
+					end
+				end
+			end
+		end
+	end
+
 	return {
 		character = {
 			level = lvl,
@@ -246,6 +314,17 @@ local function extractScorecard()
 			skill_groups = activeGroupCount,
 			active_buttons = activeButtonsCount,
 			passive_spirit_groups = passiveSpiritGroups,
+		},
+		config = {
+			enemy_is_boss = cfgInput.enemyIsBoss or (build.configTab and build.configTab.defaultState and build.configTab.defaultState.enemyIsBoss) or "Pinnacle",
+			enemy_level = cfgInput.enemyLevel or (build.configTab and build.configTab.placeholder and build.configTab.placeholder.enemyLevel) or lvl,
+			resistance_penalty = cfgInput.resistancePenalty or -60,
+			active_options = activeOpts,
+			active_options_count = activeOptCount,
+			quest_rewards_configured = qSet,
+			quest_rewards_total = qTotal,
+			quest_rewards_unset = qUnset,
+			custom_mods_lines = customLines,
 		},
 		offence = {
 			combined_dps = num(out.CombinedDPS),
@@ -547,12 +626,77 @@ local function applyPatchOps(ops)
 
 		elseif kind == "set_config" then
 			local cfgSet = build.configTab.configSets[build.configTab.activeConfigSetId]
-			for k, v in pairs(op.values or {}) do
-				build.configTab.input[k] = v
+			local function applyConfigKeyVal(rawKey, rawVal)
+				local varName = tostring(rawKey)
+				local meta = configMetaByVar[varName]
+				if not meta then
+					-- Allow case-insensitive var or label lookup
+					local low = varName:lower()
+					for vk, m in pairs(configMetaByVar) do
+						if vk:lower() == low or m.label:lower() == low then
+							varName = vk
+							meta = m
+							break
+						end
+					end
+				end
+				local val = rawVal
+				if meta and meta.type == "list" and type(meta.list) == "table" and val ~= nil then
+					local lowV = tostring(val):lower()
+					for _, opt in ipairs(meta.list) do
+						if tostring(opt.val):lower() == lowV or stripColorCodes(opt.label):lower() == lowV then
+							val = opt.val
+							break
+						end
+					end
+				elseif meta and (meta.type == "count" or meta.type == "integer" or meta.type == "countAllowZero" or meta.type == "float") and type(val) == "string" then
+					local n = tonumber(val)
+					if n then val = n end
+				end
+				build.configTab.input[varName] = val
 				if cfgSet and cfgSet.input then
-					cfgSet.input[k] = v
+					cfgSet.input[varName] = val
+				end
+				local ctrl = build.configTab.varControls and build.configTab.varControls[varName]
+				if ctrl then
+					if meta and meta.type == "check" then
+						ctrl.state = val and true or false
+					elseif meta and meta.type == "list" and ctrl.SelByValue then
+						pcall(function() ctrl:SelByValue(val, "val") end)
+					elseif ctrl.SetText then
+						pcall(function() ctrl:SetText(val ~= nil and tostring(val) or "") end)
+					end
 				end
 				configChanged = true
+			end
+
+			-- Standard PoE2 benchmark presets (matching Configuration Tab dropdowns)
+			if op.preset then
+				local p = tostring(op.preset):lower()
+				if p == "pinnacle_boss" or p == "pinnacle" then
+					applyConfigKeyVal("resistancePenalty", -60)
+					applyConfigKeyVal("enemyIsBoss", "Pinnacle")
+					applyConfigKeyVal("enemyLevel", 82)
+				elseif p == "uber_pinnacle" or p == "uber" then
+					applyConfigKeyVal("resistancePenalty", -60)
+					applyConfigKeyVal("enemyIsBoss", "Uber")
+					applyConfigKeyVal("enemyLevel", 82)
+				elseif p == "standard_boss" or p == "boss" then
+					applyConfigKeyVal("resistancePenalty", -60)
+					applyConfigKeyVal("enemyIsBoss", "Boss")
+					applyConfigKeyVal("enemyLevel", 82)
+				elseif p == "mapping" or p == "clear" or p == "normal" then
+					applyConfigKeyVal("resistancePenalty", -60)
+					applyConfigKeyVal("enemyIsBoss", "None")
+					applyConfigKeyVal("enemyLevel", 82)
+				end
+			end
+
+			for _, k in ipairs(op.unset or {}) do
+				applyConfigKeyVal(k, nil)
+			end
+			for k, v in pairs(op.values or {}) do
+				applyConfigKeyVal(k, v)
 			end
 			if op.custom_mods ~= nil then
 				local txt = tostring(op.custom_mods)
@@ -665,6 +809,90 @@ function handlers.list_quest_rewards(_)
 		end
 	end
 	return { quest_rewards = out }
+end
+
+function handlers.get_config(params)
+	params = params or {}
+	if params.base_xml then
+		loadBuildFromXML(tostring(params.base_xml), "Session")
+		recalculate()
+	end
+	local onlyShown = params.only_shown ~= false
+	local onlyNonDefault = params.only_non_default == true
+	local sectionFilter = nil
+	if type(params.sections) == "table" and #params.sections > 0 then
+		sectionFilter = {}
+		for _, s in ipairs(params.sections) do
+			sectionFilter[tostring(s):lower()] = true
+		end
+	end
+
+	local cfgTab = build.configTab
+	local cfgInput = (cfgTab and cfgTab.input) or {}
+	local cfgPlaceholder = (cfgTab and cfgTab.placeholder) or {}
+	local cfgDefault = (cfgTab and cfgTab.defaultState) or {}
+	local cfgControls = (cfgTab and cfgTab.varControls) or {}
+
+	local sectionsOut = {}
+	local curSection = "General"
+	for _, vd in ipairs(configOptionsList or {}) do
+		if vd.section then
+			curSection = stripColorCodes(vd.section)
+		elseif vd.var then
+			local secLow = curSection:lower()
+			if not sectionFilter or sectionFilter[secLow] then
+				local ctrl = cfgControls[vd.var]
+				local isShown = false
+				if ctrl and ctrl.IsShown then
+					local okS, resS = pcall(function() return ctrl:IsShown() end)
+					isShown = okS and (resS and true or false) or false
+				end
+				local val = cfgInput[vd.var]
+				local def = cfgDefault[vd.var]
+				local isNonDefault = (val ~= nil and val ~= def and val ~= false and val ~= "")
+				if (not onlyShown or isShown or isNonDefault) and (not onlyNonDefault or isNonDefault) then
+					if not sectionsOut[curSection] then
+						sectionsOut[curSection] = {}
+					end
+					local entry = {
+						var = vd.var,
+						label = stripColorCodes(vd.label or vd.var),
+						type = vd.type,
+						shown = isShown,
+						value = sanitize(val, 2),
+						default = sanitize(def, 2),
+					}
+					if cfgPlaceholder[vd.var] ~= nil then
+						entry.placeholder = sanitize(cfgPlaceholder[vd.var], 2)
+					end
+					if vd.type == "list" and type(vd.list) == "table" then
+						local opts = {}
+						for _, o in ipairs(vd.list) do
+							opts[#opts + 1] = { val = o.val, label = stripColorCodes(o.label) }
+						end
+						entry.options = opts
+					end
+					sectionsOut[curSection][#sectionsOut[curSection] + 1] = entry
+				end
+			end
+		end
+	end
+
+	local cfgSet = cfgTab and cfgTab.configSets and cfgTab.configSets[cfgTab.activeConfigSetId]
+	local customMods = {}
+	if cfgSet and cfgSet.customModsList then
+		for _, blk in ipairs(cfgSet.customModsList) do
+			if blk.enabled ~= false and blk.text and blk.text ~= "" then
+				customMods[#customMods + 1] = { title = blk.title or "Default", text = blk.text }
+			end
+		end
+	end
+
+	return {
+		sections = sectionsOut,
+		custom_mods = customMods,
+		presets = { "pinnacle_boss", "uber_pinnacle", "standard_boss", "mapping" },
+	}
 end
 
 function handlers.new_build(params)

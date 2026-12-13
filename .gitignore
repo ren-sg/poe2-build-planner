@@ -16,6 +16,8 @@ vendor/
 # Local runtime databases, vectors, caches, and generated diffs
 data/*
 !data/.gitkeep
+builds/*
+!builds/.gitkeep
 filters/out/
 
 # OS / IDE / Logs

@@ -87,8 +87,11 @@ def build_session(
     to_windows_pob2: bool = False,
     filename: str | None = None,
     include_share_code: bool = True,
+    only_shown: bool = True,
+    only_non_default: bool = False,
+    sections: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Manage stateful PoB2 build sessions: create, load, clone, export, list, or close."""
+    """Manage stateful PoB2 build sessions: create, load, clone, get_config, list_quest_rewards, export (timestamped builds/ dir), list, or close."""
     mgr = _get_manager()
     if action == "create":
         sess = mgr.create(
@@ -109,6 +112,15 @@ def build_session(
         return {"session_id": sess.session_id, "name": sess.name, "scorecard": sess.scorecard}
     if action == "list_quest_rewards":
         return mgr.pool.call("list_quest_rewards", {})
+    if action == "get_config":
+        if not session_id:
+            return {"error": "Provide `session_id` to inspect Configuration Tab options"}
+        return mgr.get_config(
+            session_id,
+            only_shown=only_shown,
+            only_non_default=only_non_default,
+            sections=sections,
+        )
     if action == "clone":
         if not session_id:
             return {"error": "Provide `session_id` to clone"}
@@ -141,7 +153,12 @@ def build_session(
         if not session_id:
             return {"error": "Provide `session_id` to close"}
         return {"closed": mgr.close_session(session_id), "session_id": session_id}
-    return {"error": f"Unknown action {action!r}. Use create, load, clone, export, list, or close."}
+    return {
+        "error": (
+            f"Unknown action {action!r}. Use create, load, clone, get_config, "
+            "list_quest_rewards, export, list, or close."
+        )
+    }
 
 
 @mcp.tool()

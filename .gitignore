@@ -1,0 +1,24 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.local
+
+# Upstream vendor repos (managed via git clone / pull)
+vendor/
+
+# Local runtime databases, vectors, caches, and generated diffs
+data/*
+!data/.gitkeep
+filters/out/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+*.swp

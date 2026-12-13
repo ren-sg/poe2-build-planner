@@ -1,0 +1,31 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: poe2-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - ./data/qdrant:/qdrant/storage
+    mem_limit: 2g
+    environment:
+      QDRANT__SERVICE__GRPC_PORT: 6334
+      QDRANT__TELEMETRY_DISABLED: "true"
+
+  pob2-worker:
+    image: ghcr.io/pathofbuildingcommunity/pathofbuilding-tests:latest
+    container_name: poe2-pob2-worker
+    profiles:
+      - engine
+      - etl
+    working_dir: /pob2/src
+    environment:
+      HOME: /tmp
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./vendor/PathOfBuilding-PoE2:/pob2:ro
+      - ./engine/lua:/bridge:ro
+      - ./data:/data
+    command: ["luajit", "-v"]

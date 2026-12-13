@@ -45,13 +45,13 @@ def make_timestamped_build_dir(
     base_dir: Path = Path("builds"),
     timestamp: datetime | None = None,
 ) -> Path:
-    """Create a unique timestamped directory `builds/YYYY-MM-DD_HH-MM_<slug>/`."""
+    """Create a dated build directory `builds/YYYY-MM-DD/<slug>/` (disambiguates with `_HH-MM-SS` if needed)."""
     ts = timestamp or datetime.now()
     slug = sanitize_build_slug(build_name)
-    stamp = ts.strftime("%Y-%m-%d_%H-%M")
-    candidate = base_dir / f"{stamp}_{slug}"
+    date_dir = base_dir / ts.strftime("%Y-%m-%d")
+    candidate = date_dir / slug
     if candidate.exists():
-        candidate = base_dir / f"{ts.strftime('%Y-%m-%d_%H-%M-%S')}_{slug}"
+        candidate = date_dir / f"{slug}_{ts.strftime('%H-%M-%S')}"
     candidate.mkdir(parents=True, exist_ok=True)
     return candidate
 
@@ -371,22 +371,29 @@ class BuildSessionManager:
         include_share_code: bool = True,
         builds_root: Path = Path("builds"),
         write_scorecard_json: bool = True,
+        save_local_xml: bool = False,
     ) -> dict[str, Any]:
         sess = self.get(session_id)
         stem = sanitize_build_slug((filename or sess.name).removesuffix(".xml"))
         safe_name = f"{stem}.xml"
+        share_code = encode_pob2_share_code(sess.xml)
 
         out_files: list[str] = []
         if local_path is not None:
             target_local = local_path
             target_local.parent.mkdir(parents=True, exist_ok=True)
             build_dir = target_local.parent
+            target_local.write_text(sess.xml, encoding="utf-8")
+            out_files.append(str(target_local))
         else:
             build_dir = make_timestamped_build_dir(stem, base_dir=builds_root)
-            target_local = build_dir / safe_name
-
-        target_local.write_text(sess.xml, encoding="utf-8")
-        out_files.append(str(target_local))
+            share_path = build_dir / f"{stem}_share_code.txt"
+            share_path.write_text(share_code + "\n", encoding="utf-8")
+            out_files.append(str(share_path))
+            if save_local_xml:
+                target_local = build_dir / safe_name
+                target_local.write_text(sess.xml, encoding="utf-8")
+                out_files.append(str(target_local))
 
         if write_scorecard_json:
             sc_path = build_dir / f"{stem}_scorecard.json"
@@ -409,5 +416,5 @@ class BuildSessionManager:
             "xml_bytes": len(sess.xml.encode("utf-8")),
         }
         if include_share_code:
-            result["share_code"] = encode_pob2_share_code(sess.xml)
+            result["share_code"] = share_code
         return result

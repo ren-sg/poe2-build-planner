@@ -88,10 +88,34 @@ SINGULAR_TO_FILTER_CLASS: dict[str, str] = {
 }
 
 STAGE_DEFAULT_STRICTNESS: dict[str, str] = {
+    "campaign": "0-SOFT",
     "budget": "1-REGULAR",
+    "early_maps": "2-SEMI-STRICT",
     "comfort": "2-SEMI-STRICT",
+    "mid_maps": "2-SEMI-STRICT",
     "endgame": "3-STRICT",
+    "uber_endgame": "4-VERY-STRICT",
 }
+
+STAGE_LABELS_RU: dict[str, str] = {
+    "campaign": "Кампания / Акты 1–4",
+    "budget": "Бюджет / Старт билда",
+    "early_maps": "Ранние карты",
+    "comfort": "Выход на комфорт (средние карты)",
+    "mid_maps": "Средние карты",
+    "endgame": "Эндгейм (T15+)",
+    "uber_endgame": "Сочный эндгейм / Убер-фарм",
+}
+
+GameStage = Literal[
+    "campaign",
+    "budget",
+    "early_maps",
+    "comfort",
+    "mid_maps",
+    "endgame",
+    "uber_endgame",
+]
 
 
 class StyleSpec(BaseModel):
@@ -205,16 +229,29 @@ class CustomRuleSpec(BaseModel):
 
 
 class FilterOverlaySpec(BaseModel):
-    """Declarative `filter_overlay.yaml` specification layered on top of NeverSink."""
+    """Declarative `filter_overlay.yaml` specification layered on top of NeverSink.
+
+    By default, overlays are strictly additive (`Show` highlights only) on top of
+    NeverSink's chosen strictness preset so valuable currency, uniques, and high-value
+    bases for OTHER classes and the broader PoE2 economy are NEVER accidentally hidden.
+    """
 
     name: str = Field(..., description="Build or filter overlay identifier")
-    stage: Literal["budget", "comfort", "endgame"] = "endgame"
+    stage: GameStage = "endgame"
     strictness: str | None = Field(
         default=None,
         description="NeverSink strictness (0-SOFT .. 6-UBER-PLUS-STRICT). Defaults by stage if omitted.",
     )
     style: str = Field(default="DEFAULT", description="NeverSink style (DEFAULT, DARKMODE, VAAL, ...)")
     notes: str = Field(default="")
+    allow_hide_rules: bool = Field(
+        default=False,
+        description=(
+            "Safety guard: keep False to rely purely on NeverSink strictness for hiding trash "
+            "and preserve all valuable economy/off-class drops. If True, explicit Hide rules are "
+            "injected ONLY below NeverSink's Economy/Tiering layers ([[1200]] Hide Layer 1)."
+        ),
+    )
     highlight_uniques: list[UniqueHighlightSpec] = Field(default_factory=list)
     highlight_bases: list[BaseHighlightSpec] = Field(default_factory=list)
     highlight_socketables: list[str] = Field(
@@ -229,7 +266,10 @@ class FilterOverlaySpec(BaseModel):
     )
     hide_off_archetype_classes: list[str] = Field(
         default_factory=list,
-        description="Optional Normal/Magic off-archetype classes to hide at AreaLevel >= 65",
+        description=(
+            "Optional Normal/Magic off-archetype classes to hide BELOW NeverSink economy layers "
+            "(requires allow_hide_rules=True)."
+        ),
     )
     custom_rules: list[CustomRuleSpec] = Field(default_factory=list)
 
@@ -271,6 +311,8 @@ class CompileResult:
     rules_generated: int
     written_files: list[str]
     validation: ValidationReport
+    change_report: dict[str, Any] = field(default_factory=dict)
+    report_markdown: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -283,6 +325,8 @@ class CompileResult:
             "rules_generated": self.rules_generated,
             "written_files": self.written_files,
             "validation": self.validation.to_dict(),
+            "change_report": self.change_report,
+            "report_markdown": self.report_markdown,
         }
 
 
@@ -451,12 +495,24 @@ def validate_overlay(
     for bt in spec.highlight_socketables:
         check_base(bt, "highlight_socketables")
 
+    if spec.hide_off_archetype_classes and not spec.allow_hide_rules:
+        errors.append(
+            "Economy safety guard: `hide_off_archetype_classes` requires `allow_hide_rules=True`. "
+            "Prefer selecting a stricter NeverSink preset (e.g. 3-STRICT / 4-VERY-STRICT) so "
+            "valuable off-class & economy items are preserved."
+        )
     for c in spec.hide_off_archetype_classes:
         class_count += 1
         _normalize_class_or_warn(c, ns_classes, errors, warnings, "hide_off_archetype_classes")
 
     for idx, cr in enumerate(spec.custom_rules):
         ctx = f"custom_rules[{idx}]"
+        if cr.action == "Hide" and not spec.allow_hide_rules:
+            errors.append(
+                f"{ctx}: Hide rule blocked by economy safety guard (`allow_hide_rules=False`). "
+                "Use NeverSink strictness presets to hide trash, or set `allow_hide_rules=True` "
+                "(Hide rules are always injected below NeverSink's Economy/Tiering layers)."
+            )
         check_style_ref(cr.style_preset, cr.style, ctx)
         for bt in cr.base_types:
             check_base(bt, ctx)
@@ -512,19 +568,24 @@ def _render_overlay_blocks(
     valid_classes: set[str],
     neversink_version: str,
     neversink_commit: str,
-) -> tuple[str, int]:
-    """Render PoE2 filter text for all overlay rules."""
-    blocks: list[str] = [
+) -> tuple[str, str, int, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Render additive Show overlay (`c0.start`) and optional low-priority Hide overlay (`[[1200]]`),
+    plus structured lists of added and hidden rules for the diff report.
+    """
+    show_blocks: list[str] = [
         "#===============================================================================================================",
-        "# === POE2-WORKBENCH OVERLAY START ===",
+        "# === POE2-WORKBENCH OVERLAY START (ADDITIVE HIGHLIGHTS — ECONOMY-SAFE) ===",
         f"# Build/Overlay: {spec.name} | Stage: {spec.stage.upper()} | Base: NeverSink {spec.resolved_strictness()} ({spec.style})",
         f"# NeverSink Upstream: v{neversink_version} (commit {neversink_commit})",
     ]
     if spec.notes:
-        blocks.append(f"# Notes: {spec.notes}")
-    blocks.append(
+        show_blocks.append(f"# Notes: {spec.notes}")
+    show_blocks.append(
         "#==============================================================================================================="
     )
+    hide_blocks: list[str] = []
+    added_report: list[dict[str, Any]] = []
+    hidden_report: list[dict[str, Any]] = []
     rule_count = 0
 
     def norm_cls_list(raw_list: list[str]) -> list[str]:
@@ -538,9 +599,13 @@ def _render_overlay_blocks(
                 out.append(c)
         return out
 
-    # 1. Target Uniques
+    # 1. Target Uniques (strictly Show highlight)
     for hu in spec.highlight_uniques:
-        bases = list(dict.fromkeys([resolved_uniques[u] for u in hu.unique_names if u in resolved_uniques] + list(hu.base_types)))
+        bases = list(
+            dict.fromkeys(
+                [resolved_uniques[u] for u in hu.unique_names if u in resolved_uniques] + list(hu.base_types)
+            )
+        )
         if not bases:
             continue
         names_comment = f" ({', '.join(hu.unique_names)})" if hu.unique_names else ""
@@ -548,30 +613,51 @@ def _render_overlay_blocks(
         lines.append("\tRarity Unique")
         lines.append(f"\tBaseType == {_quote_list(bases)}")
         lines.extend(_render_style_lines(_merge_style(hu.style_preset, hu.style)))
-        blocks.append("\n".join(lines))
+        show_blocks.append("\n".join(lines))
+        added_report.append(
+            {
+                "kind": "unique_highlight",
+                "label": hu.label,
+                "uniques": list(hu.unique_names),
+                "base_types": bases,
+                "conditions": ["Rarity Unique"],
+                "style_preset": hu.style_preset,
+                "layer": "c0.start (Override Area 1 — Show only)",
+            }
+        )
         rule_count += 1
 
-    # 2. Build Crafting / Upgrade Bases
+    # 2. Build Crafting / Upgrade Bases (strictly Show highlight)
     for hb in spec.highlight_bases:
         lines = [f"Show # [Workbench:{spec.stage}] {hb.label}"]
+        conds: list[str] = []
         if hb.rarity:
             lines.append(f"\tRarity {hb.rarity}")
+            conds.append(f"Rarity {hb.rarity}")
         if hb.min_item_level is not None:
             lines.append(f"\tItemLevel >= {hb.min_item_level}")
+            conds.append(f"ItemLevel >= {hb.min_item_level}")
         if hb.max_item_level is not None:
             lines.append(f"\tItemLevel <= {hb.max_item_level}")
+            conds.append(f"ItemLevel <= {hb.max_item_level}")
         if hb.min_area_level is not None:
             lines.append(f"\tAreaLevel >= {hb.min_area_level}")
+            conds.append(f"AreaLevel >= {hb.min_area_level}")
         if hb.max_area_level is not None:
             lines.append(f"\tAreaLevel <= {hb.max_area_level}")
+            conds.append(f"AreaLevel <= {hb.max_area_level}")
         if hb.min_quality is not None:
             lines.append(f"\tQuality >= {hb.min_quality}")
+            conds.append(f"Quality >= {hb.min_quality}")
         if hb.min_sockets is not None:
             lines.append(f"\tSockets >= {hb.min_sockets}")
+            conds.append(f"Sockets >= {hb.min_sockets}")
         if hb.min_unidentified_tier is not None:
             lines.append(f"\tUnidentifiedItemTier >= {hb.min_unidentified_tier}")
-        if hb.classes:
-            lines.append(f"\tClass == {_quote_list(norm_cls_list(hb.classes))}")
+            conds.append(f"UnidentifiedItemTier >= {hb.min_unidentified_tier}")
+        norm_cls = norm_cls_list(hb.classes)
+        if norm_cls:
+            lines.append(f"\tClass == {_quote_list(norm_cls)}")
         if hb.base_types:
             op = "==" if hb.exact_base_match else ""
             sep = f" {op} " if op else " "
@@ -579,7 +665,18 @@ def _render_overlay_blocks(
         lines.extend(_render_style_lines(_merge_style(hb.style_preset, hb.style)))
         if hb.continue_flag:
             lines.append("\tContinue")
-        blocks.append("\n".join(lines))
+        show_blocks.append("\n".join(lines))
+        added_report.append(
+            {
+                "kind": "base_highlight",
+                "label": hb.label,
+                "classes": norm_cls,
+                "base_types": list(hb.base_types),
+                "conditions": conds,
+                "style_preset": hb.style_preset,
+                "layer": "c0.start (Override Area 1 — Show only)",
+            }
+        )
         rule_count += 1
 
     # 3. Priority Socketables (Runes & Soul Cores)
@@ -587,7 +684,17 @@ def _render_overlay_blocks(
         lines = ["Show # [Workbench:Socketables] Target Runes & Soul Cores"]
         lines.append(f"\tBaseType == {_quote_list(spec.highlight_socketables)}")
         lines.extend(_render_style_lines(STYLE_PRESETS["socketable"]))
-        blocks.append("\n".join(lines))
+        show_blocks.append("\n".join(lines))
+        added_report.append(
+            {
+                "kind": "socketable_highlight",
+                "label": "Target Runes & Soul Cores",
+                "base_types": list(spec.highlight_socketables),
+                "conditions": [],
+                "style_preset": "socketable",
+                "layer": "c0.start (Override Area 1 — Show only)",
+            }
+        )
         rule_count += 1
 
     # 4. Priority Uncut Gems
@@ -596,15 +703,26 @@ def _render_overlay_blocks(
         lines.append('\tBaseType "Uncut Skill Gem" "Uncut Spirit Gem" "Uncut Support Gem"')
         lines.append(f"\tItemLevel >= {spec.min_uncut_gem_level}")
         lines.extend(_render_style_lines(STYLE_PRESETS["gem_priority"]))
-        blocks.append("\n".join(lines))
+        show_blocks.append("\n".join(lines))
+        added_report.append(
+            {
+                "kind": "gem_highlight",
+                "label": f"Uncut Skill/Spirit/Support Gems >= lv{spec.min_uncut_gem_level}",
+                "base_types": ["Uncut Skill Gem", "Uncut Spirit Gem", "Uncut Support Gem"],
+                "conditions": [f"ItemLevel >= {spec.min_uncut_gem_level}"],
+                "style_preset": "gem_priority",
+                "layer": "c0.start (Override Area 1 — Show only)",
+            }
+        )
         rule_count += 1
 
-    # 5. Custom Rules
+    # 5. Custom Rules (Show/Minimal go to c0.start; Hide ONLY goes below NeverSink Economy layers!)
     for cr in spec.custom_rules:
         header = f"{cr.action} # [Workbench:Custom] {cr.comment}" if cr.comment else cr.action
         lines = [header]
-        if cr.classes:
-            lines.append(f"\tClass == {_quote_list(norm_cls_list(cr.classes))}")
+        norm_cls = norm_cls_list(cr.classes)
+        if norm_cls:
+            lines.append(f"\tClass == {_quote_list(norm_cls)}")
         if cr.base_types:
             lines.append(f"\tBaseType == {_quote_list(cr.base_types)}")
         for cond in cr.conditions:
@@ -613,40 +731,171 @@ def _render_overlay_blocks(
             lines.extend(_render_style_lines(_merge_style(cr.style_preset, cr.style)))
         if cr.continue_flag:
             lines.append("\tContinue")
-        blocks.append("\n".join(lines))
+
+        if cr.action == "Hide":
+            hide_blocks.append("\n".join(lines))
+            hidden_report.append(
+                {
+                    "kind": "custom_hide",
+                    "label": cr.comment or "Custom Hide Rule",
+                    "classes": norm_cls,
+                    "base_types": list(cr.base_types),
+                    "conditions": list(cr.conditions),
+                    "layer": "[[1200]] Hide Layer 1 (BELOW NeverSink Economy/Exotic/Exceptional rules)",
+                }
+            )
+        else:
+            show_blocks.append("\n".join(lines))
+            added_report.append(
+                {
+                    "kind": f"custom_{cr.action.lower()}",
+                    "label": cr.comment or f"Custom {cr.action} Rule",
+                    "classes": norm_cls,
+                    "base_types": list(cr.base_types),
+                    "conditions": list(cr.conditions),
+                    "style_preset": cr.style_preset,
+                    "layer": "c0.start (Override Area 1)",
+                }
+            )
         rule_count += 1
 
-    # 6. Optional off-archetype endgame hide (only Normal/Magic non-exceptional drops)
-    if spec.hide_off_archetype_classes:
+    # 6. Optional off-archetype low-priority hide (ONLY when allow_hide_rules=True, injected below Economy!)
+    if spec.hide_off_archetype_classes and spec.allow_hide_rules:
+        norm_hide_cls = norm_cls_list(spec.hide_off_archetype_classes)
         lines = [
-            "Hide # [Workbench:Clean] Hide off-archetype Normal/Magic gear in Endgame",
+            "Hide # [Workbench:LowPriorityHide] Hide non-exceptional off-archetype Normal/Magic gear (BELOW Economy)",
             "\tAreaLevel >= 65",
             "\tRarity <= Magic",
             "\tQuality == 0",
             "\tSockets == 0",
-            f"\tClass == {_quote_list(norm_cls_list(spec.hide_off_archetype_classes))}",
+            f"\tClass == {_quote_list(norm_hide_cls)}",
         ]
         lines.extend(_render_style_lines(STYLE_PRESETS["subtle_hide"]))
-        blocks.append("\n".join(lines))
+        hide_blocks.append("\n".join(lines))
+        hidden_report.append(
+            {
+                "kind": "off_archetype_hide",
+                "label": "Non-exceptional Normal/Magic off-archetype gear (AreaLevel >= 65)",
+                "classes": norm_hide_cls,
+                "conditions": ["AreaLevel >= 65", "Rarity <= Magic", "Quality == 0", "Sockets == 0"],
+                "layer": "[[1200]] Hide Layer 1 (BELOW NeverSink Economy/Exotic/Exceptional rules)",
+            }
+        )
         rule_count += 1
 
-    blocks.append("# === POE2-WORKBENCH OVERLAY END ===")
-    blocks.append("")
-    return "\n\n".join(blocks), rule_count
+    show_blocks.append("# === POE2-WORKBENCH OVERLAY END ===")
+    show_blocks.append("")
+    show_text = "\n\n".join(show_blocks)
+
+    hide_text = ""
+    if hide_blocks:
+        wrapped_hide = [
+            "# === POE2-WORKBENCH LOW-PRIORITY HIDE RULES (BELOW NEVERSINK ECONOMY LAYERS) ===",
+            *hide_blocks,
+            "# === POE2-WORKBENCH LOW-PRIORITY HIDE END ===",
+            "",
+        ]
+        hide_text = "\n\n".join(wrapped_hide)
+
+    return show_text, hide_text, rule_count, added_report, hidden_report
 
 
-def inject_overlay_into_neversink(base_filter_text: str, overlay_text: str) -> str:
-    """Non-destructively inject overlay block at NeverSink's official c0.start override anchor."""
-    anchor_patterns = [
+def inject_overlay_into_neversink(
+    base_filter_text: str,
+    overlay_text: str,
+    *,
+    low_priority_hide_text: str = "",
+) -> str:
+    """Non-destructively inject Show highlights at NeverSink's c0.start anchor, and any
+    explicitly opted-in Hide rules strictly BELOW NeverSink's Economy/Tiering layers ([[1200]]).
+    """
+    result = base_filter_text
+    top_anchors = [
         '# !! Waypoint c0.start : "Start - Override ALL rules" : "Gold"',
         "# [[0100]] Gold",
     ]
-    for anchor in anchor_patterns:
-        idx = base_filter_text.find(anchor)
+    injected_top = False
+    for anchor in top_anchors:
+        idx = result.find(anchor)
         if idx != -1:
-            return base_filter_text[:idx] + overlay_text + "\n" + base_filter_text[idx:]
-    # Fallback: prepend right after header comments
-    return overlay_text + "\n" + base_filter_text
+            result = result[:idx] + overlay_text + "\n" + result[idx:]
+            injected_top = True
+            break
+    if not injected_top:
+        result = overlay_text + "\n" + result
+
+    if low_priority_hide_text:
+        hide_anchors = [
+            "# [[1200]] Hide Layer 1 - Normal and Magic Endgame Gear",
+            "# [[1700]] Hide Layer 2 - Rare Gear",
+        ]
+        injected_hide = False
+        for h_anchor in hide_anchors:
+            h_idx = result.find(h_anchor)
+            if h_idx != -1:
+                # Insert right AFTER the section header line
+                nl = result.find("\n", h_idx)
+                pos = (nl + 1) if nl != -1 else len(result)
+                result = result[:pos] + "\n" + low_priority_hide_text + "\n" + result[pos:]
+                injected_hide = True
+                break
+        if not injected_hide:
+            result = result + "\n\n" + low_priority_hide_text
+
+    return result
+
+
+def format_change_report_markdown(
+    *,
+    name: str,
+    stage: str,
+    strictness: str,
+    style: str,
+    neversink_version: str,
+    neversink_commit: str,
+    added: list[dict[str, Any]],
+    hidden: list[dict[str, Any]],
+    economy_safety: str,
+) -> str:
+    """Build a concise Markdown report detailing what was added and what was hidden vs base NeverSink."""
+    stage_ru = STAGE_LABELS_RU.get(stage, stage)
+    lines = [
+        f"### Отчёт по фильтру `{name}` ({stage_ru})",
+        f"- **Основа (NeverSink):** `{strictness}` / стиль `{style}` (`v{neversink_version}` @ `{neversink_commit}`)",
+        f"- **Защита экономики и других классов:** `{economy_safety}`",
+        "",
+        f"#### ✅ Что добавлено поверх NeverSink ({len(added)} правил):",
+    ]
+    if not added:
+        lines.append("- *(Ничего не добавлено — чистый пресет NeverSink)*")
+    else:
+        for item in added:
+            targets: list[str] = []
+            if item.get("uniques"):
+                targets.append("Уники: " + ", ".join(item["uniques"]))
+            if item.get("base_types"):
+                bt_preview = ", ".join(item["base_types"][:6])
+                if len(item["base_types"]) > 6:
+                    bt_preview += f" (+{len(item['base_types']) - 6})"
+                targets.append(f"Базы: {bt_preview}")
+            if item.get("classes"):
+                targets.append("Классы: " + ", ".join(item["classes"]))
+            conds = f" [{', '.join(item['conditions'])}]" if item.get("conditions") else ""
+            lines.append(f"- **{item['label']}**{conds} — {'; '.join(targets)}")
+
+    lines.append("")
+    lines.append(f"#### 🧹 Что убрано / скрыто дополнительно ({len(hidden)} правил):")
+    if not hidden:
+        lines.append(
+            f"- **Ничего дополнительно не скрыто и не удалено.** Вся фильтрация мусора идёт строго по экономическому пресету NeverSink `{strictness}` — ценные предметы для других классов, валюта, уники и топовые крафтовые базы полностью сохранены."
+        )
+    else:
+        for item in hidden:
+            targets_str = ", ".join(item.get("classes") or item.get("base_types") or [])
+            lines.append(
+                f"- **{item['label']}** ({targets_str}) — вставлено в слой `{item['layer']}` (ниже экономики NeverSink)."
+            )
+    return "\n".join(lines)
 
 
 def compile_filter_overlay(
@@ -676,14 +925,45 @@ def compile_filter_overlay(
     ns_classes, _ = extract_neversink_vocabulary(base_filter_path)
     catalog = list_neversink_catalog(neversink_repo_dir)
 
-    overlay_text, rule_count = _render_overlay_blocks(
+    show_text, hide_text, rule_count, added_report, hidden_report = _render_overlay_blocks(
         spec,
         resolved_uniques=validation.resolved_uniques,
         valid_classes=ns_classes,
         neversink_version=str(catalog["header_version"]),
         neversink_commit=str(catalog["commit"]),
     )
-    compiled_text = inject_overlay_into_neversink(base_text, overlay_text)
+    compiled_text = inject_overlay_into_neversink(
+        base_text,
+        show_text,
+        low_priority_hide_text=hide_text,
+    )
+
+    economy_safety = (
+        "SAFE_ADDITIVE_ONLY (c0.start Show-only; NeverSink economy & off-class drops untouched)"
+        if not hidden_report
+        else "LOW_PRIORITY_HIDE_BELOW_ECONOMY (Hide rules placed below NeverSink Economy/Tiering at [[1200]])"
+    )
+    change_report = {
+        "base_preset": f"NeverSink {strict} ({spec.style.upper()}) v{catalog['header_version']}",
+        "stage": spec.stage,
+        "stage_label": STAGE_LABELS_RU.get(spec.stage, spec.stage),
+        "economy_safety": economy_safety,
+        "added_count": len(added_report),
+        "hidden_count": len(hidden_report),
+        "added": added_report,
+        "removed_or_hidden": hidden_report,
+    }
+    report_md = format_change_report_markdown(
+        name=spec.name,
+        stage=spec.stage,
+        strictness=strict,
+        style=spec.style.upper(),
+        neversink_version=str(catalog["header_version"]),
+        neversink_commit=str(catalog["commit"]),
+        added=added_report,
+        hidden=hidden_report,
+        economy_safety=economy_safety,
+    )
 
     safe_name = re.sub(r"[^\w\-]+", "_", spec.name.strip(), flags=re.ASCII).strip("_") or "WorkbenchFilter"
     filter_filename = f"{safe_name}_{spec.stage}.filter"
@@ -718,6 +998,8 @@ def compile_filter_overlay(
         rules_generated=rule_count,
         written_files=written_files,
         validation=validation,
+        change_report=change_report,
+        report_markdown=report_md,
     )
 
 
@@ -738,13 +1020,18 @@ def draft_overlay_from_build_xml(
     xml_text: str,
     *,
     build_name: str,
-    stage: Literal["budget", "comfort", "endgame"] = "endgame",
+    stage: GameStage = "endgame",
     strictness: str | None = None,
     style: str = "DEFAULT",
     sqlite_path: Path | None = None,
 ) -> FilterOverlaySpec:
-    """Auto-draft a build-specific `FilterOverlaySpec` by parsing equipped items in a PoB2 XML."""
-    root = ET.fromstring(xml_text)
+    """Auto-draft an economy-safe, additive-only `FilterOverlaySpec` from a PoB2 XML or Share Code."""
+    stripped = xml_text.strip()
+    if not stripped.startswith("<"):
+        from poe2_workbench.engine.importers import load_pob2_xml_from_input
+
+        stripped, _ = load_pob2_xml_from_input(stripped)
+    root = ET.fromstring(stripped)
     items_by_id: dict[str, str] = {}
     for item_el in root.findall("./Items/Item"):
         iid = item_el.attrib.get("id")
@@ -795,8 +1082,25 @@ def draft_overlay_from_build_xml(
     weapon_bases = list(dict.fromkeys(weapon_bases))
     rare_bases = list(dict.fromkeys(rare_bases))
 
-    ilvl_floor = {"budget": 65, "comfort": 75, "endgame": 81}[stage]
-    preset = "budget_upgrade" if stage == "budget" else "endgame_base"
+    ilvl_floor = {
+        "campaign": 1,
+        "budget": 65,
+        "early_maps": 70,
+        "comfort": 75,
+        "mid_maps": 77,
+        "endgame": 81,
+        "uber_endgame": 82,
+    }.get(stage, 81)
+    preset = "budget_upgrade" if stage in ("campaign", "budget", "early_maps") else "endgame_base"
+    uncut_lvl = {
+        "campaign": 5,
+        "budget": 13,
+        "early_maps": 15,
+        "comfort": 16,
+        "mid_maps": 17,
+        "endgame": 19,
+        "uber_endgame": 20,
+    }.get(stage, 19)
 
     highlight_bases: list[BaseHighlightSpec] = []
     if weapon_bases:
@@ -845,8 +1149,12 @@ def draft_overlay_from_build_xml(
         stage=stage,
         strictness=strictness,
         style=style,
-        notes=f"Auto-drafted from PoB2 build '{build_name}' ({stage} progression stage).",
+        notes=(
+            f"Additive economy-safe overlay auto-drafted from PoB2 build '{build_name}' "
+            f"({STAGE_LABELS_RU.get(stage, stage)}). NeverSink preset handles all economy & off-class filtering."
+        ),
+        allow_hide_rules=False,
         highlight_uniques=highlight_uniques,
         highlight_bases=highlight_bases,
-        min_uncut_gem_level=19 if stage == "endgame" else (16 if stage == "comfort" else 13),
+        min_uncut_gem_level=uncut_lvl,
     )

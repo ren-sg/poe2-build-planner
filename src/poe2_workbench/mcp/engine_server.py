@@ -87,6 +87,7 @@ def build_session(
     to_windows_pob2: bool = False,
     filename: str | None = None,
     include_share_code: bool = True,
+    save_local_xml: bool = False,
     only_shown: bool = True,
     only_non_default: bool = False,
     sections: list[str] | None = None,
@@ -134,6 +135,7 @@ def build_session(
             to_windows_pob2=to_windows_pob2,
             filename=filename,
             include_share_code=include_share_code,
+            save_local_xml=save_local_xml,
         )
     if action == "list":
         return {

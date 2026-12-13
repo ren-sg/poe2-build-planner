@@ -14,8 +14,8 @@
 | **Фаза 1** — LuaJIT ETL + SQLite | ✅ Готово | Выгрузка `20,476` сущностей и `43,872` модов за ~12 с, FTS5 поиск `<2 мс`, аудит красных модов `ModParser`, `patch_diff`. |
 | **Фаза 2** — Qdrant + Графы + MCP | ✅ Готово | Гибридный RU/EN поиск (`intfloat/multilingual-e5-large`, `Recall@15 = 0.938`, `16.7 мс`), графы `NetworkX` (дерево + синергии), патчноуты, `poe2-mechanics-mcp`, 3 Antigravity Skills. |
 | **Фаза 3** — Headless PoB2 + MCP | ✅ Готово | Пул LuaJIT-воркеров (`rpc_worker.lua`), `pob2-engine-mcp` (`probe_mechanic`, stateful-сессии с дельтами, параллельный `sweep_candidates`, 6-осевой `Comfort Score`), прямой экспорт `.xml` в десктопный PoB2. |
-| **Фаза 4** — Синтез билдов (финал ядра) | ✅ Готово | Импорт URL (`poe.ninja/poe2/pob/...`, `pobb.in/...`), полноценная работа со страницей **Configuration** (`get_config`, `set_config` пресеты боссов и честные боевые условия), все 17 **Quest Rewards**, контроль полного бюджета пассивок, `Full DPS` калибровка, **настраиваемые веса триады `DPS / Defense / Comfort`**, сортировка билдов в `builds/YYYY-MM-DD_HH-MM_<slug>/` (вне git), скил `poe2-build-synthesis`. |
-| **Фаза 5** — Фильтры NeverSink | ✅ Готово | Синхронизация апстрима `NeverSink-Filter-for-PoE2` + `CHANGELOG` diff, декларативные `filter_overlay.yaml` (`budget`/`comfort`/`endgame`), валидация `BaseType`/уников/`Class` по SQLite + NeverSink, неразрушающий компилятор `.filter` + экспорт в PoE2, MCP `filter_manager`, скил `poe2-filter-overlay`. |
+| **Фаза 4** — Синтез билдов (финал ядра) | 🔥 **ПРИОРИТЕТ №1** | **Пропущена — выполнять в первую очередь!** Базовые примитивы в движке готовы (URL-импорт, Configuration Tab, 17 Quest Rewards, веса триады), требуется полноценная проработка и калибровка синтеза билдов. |
+| **Фаза 5** — Фильтры NeverSink | ✅ Готово | Синхронизация апстрима `NeverSink-Filter-for-PoE2` + `CHANGELOG` diff, экономически безопасные аддитивные `filter_overlay.yaml` поверх пресетов NeverSink (не скрывают ценные дропы для других классов), опрос этапа игры, отчёт «что добавлено / что убрано», экспорт в PoE2, MCP `filter_manager`, скил `poe2-filter-overlay`. |
 | **Фаза 6** — Отложенные QoL | 🗓️ По запросу | Тематический генератор никнеймов PoE2 и шпаргалки прогрессии. |
 
 ---
@@ -60,8 +60,9 @@
 - **Обратная связь после игры:** *«Сохрани в `comfort_feedback`: на боссах не хватает мана-сустейна, хочется меньше кнопок»* — сохраняется в SQLite и учитывается в следующих сборках.
 
 ### Сценарий 3: Билд-специфичный фильтр предметов (NeverSink Overlay)
+- **Основа — пресеты NeverSink:** вся экономика, валюта, уники и ценные базы для других классов остаются под управлением выбранного пресета NeverSink (`0-SOFT`..`6-UBER-PLUS-STRICT`); билд-оверлей по умолчанию добавляет только `Show`-подсветки и выдаёт явный отчёт **«Что добавлено / Что убрано»**.
 - **Синхронизация апстрима:** `filter_manager(action="sync")` или `uv run workbench filter-sync` — делает `git pull --ff-only` на `vendor/NeverSink-Filter-for-PoE2` и показывает diff `CHANGELOG.md`.
-- **Авто-генерация из билда:** `filter_manager(action="draft_from_build", build_xml_path="builds/<дата>_<имя>/<имя>.xml", stage="endgame", compile_after_draft=True, export_to_poe2=True)` — извлекает базы и целевые уники билда, валидирует `BaseType` и `Class` по SQLite + NeverSink и собирает `.filter` неразрушающим образом (не трогая `vendor/`).
+- **Авто-генерация из билда:** `filter_manager(action="draft_from_build", build_xml_path="builds/YYYY-MM-DD/<Имя>/<Имя>_share_code.txt", stage="endgame", compile_after_draft=True, export_to_poe2=True)` — скил `poe2-filter-overlay` сначала уточняет у вас этап игры и пресет NeverSink, валидирует `BaseType`/`Class` по SQLite + NeverSink и выдаёт подробный отчёт изменений.
 
 ### Сценарий 4: CLI-команды (если нужно вручную из терминала)
 ```bash
@@ -70,7 +71,7 @@ uv run workbench search "заморозка и смена оружия" -n 10 # 
 uv run workbench graph Evasion EnergyShield Deflection   # Граф синергий (боевые и защитные слои)
 uv run workbench audit                                   # Отчёт покрытия ModParser (красные моды)
 uv run workbench filter-sync                             # Обновить NeverSink + показать CHANGELOG
-uv run workbench filter-compile --from-build builds/.../MyBuild.xml --stage endgame --export-win
+uv run workbench filter-compile --from-build builds/2026-12-13/MyBuild/MyBuild_share_code.txt --stage endgame --export-win
 make eval                                                # Бенчмарк Recall@5/15, MRR, NDCG, latency
 ```
 
@@ -78,9 +79,9 @@ make eval                                                # Бенчмарк Reca
 
 ## Как проверить экспортированный билд в десктопном Path of Building 2
 
-При вызове `build_session(action="export", to_windows_pob2=True)` билд сохраняется **сразу в два места**:
-1. Локально (вне git) в каталог с привязкой ко времени: `builds/YYYY-MM-DD_HH-MM_<имя>/<имя>.xml` (+ `<имя>_scorecard.json` и опционально `<имя>_<stage>.filter`)
-2. Прямо в папку вашего Windows Path of Building 2: `C:\Users\qq\Documents\Path of Building (PoE2)\Builds\<имя>.xml`
+При вызове `build_session(action="export", to_windows_pob2=True)` артефакты сохраняются чисто:
+1. Локально (вне git) в датированный каталог: `builds/YYYY-MM-DD/<Имя>/` — хранит компактный `<Имя>_share_code.txt`, `<Имя>_scorecard.json` и сгенерированные файлы фильтра (`_overlay.yaml`, `.filter`), без лишних сырых `.xml`.
+2. Нативный `.xml` для десктопного **Path of Building 2** пишется напрямую в его папку: `C:\Users\qq\Documents\Path of Building (PoE2)\Builds\<Имя>.xml` (локальный `.xml` сохраняется только при явном флаге `save_local_xml=True`).
 
 ### Способ 1 — открыть напрямую (1 клик)
 1. Запустите десктопный **Path of Building Community (PoE2)**.

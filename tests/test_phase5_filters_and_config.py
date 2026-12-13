@@ -1,4 +1,4 @@
-"""Tests for Phase 5 NeverSink filter overlays, BaseType validation, and timestamped build dirs."""
+"""Tests for Phase 5 NeverSink filter overlays, economy safety, BaseType validation, and dated build dirs."""
 
 from __future__ import annotations
 
@@ -7,9 +7,11 @@ from pathlib import Path
 
 import pytest
 
+from poe2_workbench.engine.importers import encode_pob2_share_code
 from poe2_workbench.engine.sessions import make_timestamped_build_dir, sanitize_build_slug
 from poe2_workbench.filters import (
     BaseHighlightSpec,
+    CustomRuleSpec,
     FilterOverlaySpec,
     UniqueHighlightSpec,
     compile_filter_overlay,
@@ -25,30 +27,34 @@ SQLITE_DB = Path("data/poe2_workbench.db")
 NEVERSINK_DIR = Path("vendor/NeverSink-Filter-for-PoE2")
 
 
-def test_timestamped_build_dir_creation_and_collision(tmp_path: Path) -> None:
+def test_dated_build_dir_creation_and_collision(tmp_path: Path) -> None:
     ts = datetime(2026, 12, 13, 18, 5, 42)
     d1 = make_timestamped_build_dir("Invoker Frost / Endgame!", base_dir=tmp_path, timestamp=ts)
     assert d1.is_dir()
-    assert d1.name == "2026-12-13_18-05_Invoker_Frost_Endgame"
+    assert d1 == tmp_path / "2026-12-13" / "Invoker_Frost_Endgame"
 
-    # Second export in the same minute disambiguates with seconds
+    # Second export of same build name on same date disambiguates with time suffix
     d2 = make_timestamped_build_dir("Invoker Frost / Endgame!", base_dir=tmp_path, timestamp=ts)
     assert d2.is_dir()
-    assert d2 != d1
-    assert d2.name == "2026-12-13_18-05-42_Invoker_Frost_Endgame"
+    assert d2 == tmp_path / "2026-12-13" / "Invoker_Frost_Endgame_18-05-42"
     assert sanitize_build_slug("   ") == "WorkbenchBuild"
 
 
-def test_inject_overlay_respects_c0_start_waypoint() -> None:
+def test_inject_overlay_keeps_show_at_top_and_hide_below_economy() -> None:
     base = (
         "# Header\n"
         '# !! Waypoint c0.start : "Start - Override ALL rules" : "Gold"\n'
         'Show\n\tBaseType == "Gold"\n'
+        "# [[0700]] Economy Crafting Bases\n"
+        'Show\n\tBaseType == "Valuable Base"\n'
+        "# [[1200]] Hide Layer 1 - Normal and Magic Endgame Gear\n"
+        "Hide\n\tRarity <= Magic\n"
     )
-    overlay = "# === POE2-WORKBENCH OVERLAY START ===\nShow\n# === POE2-WORKBENCH OVERLAY END ===\n"
-    out = inject_overlay_into_neversink(base, overlay)
+    show_overlay = "# === POE2-WORKBENCH OVERLAY START ===\nShow\n# === POE2-WORKBENCH OVERLAY END ===\n"
+    hide_overlay = "# === POE2-WORKBENCH LOW-PRIORITY HIDE ===\nHide\n# === END ===\n"
+    out = inject_overlay_into_neversink(base, show_overlay, low_priority_hide_text=hide_overlay)
     assert out.index("POE2-WORKBENCH OVERLAY START") < out.index("Waypoint c0.start")
-    assert 'BaseType == "Gold"' in out
+    assert out.index("Economy Crafting Bases") < out.index("POE2-WORKBENCH LOW-PRIORITY HIDE")
 
 
 @pytest.mark.skipif(not NEVERSINK_DIR.is_dir(), reason="vendor NeverSink repo not cloned")
@@ -70,7 +76,43 @@ def test_neversink_catalog_and_changelog() -> None:
     not (SQLITE_DB.is_file() and NEVERSINK_DIR.is_dir()),
     reason="SQLite DB or vendor NeverSink repo not present",
 )
-def test_overlay_validation_and_compile(tmp_path: Path) -> None:
+def test_economy_safety_blocks_hide_by_default_and_places_opt_in_below_economy(tmp_path: Path) -> None:
+    # Default allow_hide_rules=False must block Hide rules to protect NeverSink economy
+    unsafe_spec = FilterOverlaySpec(
+        name="BlockedHide",
+        stage="endgame",
+        hide_off_archetype_classes=["Two Hand Maces"],
+        custom_rules=[CustomRuleSpec(action="Hide", comment="Unsafe hide", classes=["Bows"])],
+    )
+    rep_blocked = validate_overlay(unsafe_spec, sqlite_path=SQLITE_DB, neversink_repo_dir=NEVERSINK_DIR)
+    assert not rep_blocked.valid
+    assert any("Economy safety guard" in e for e in rep_blocked.errors)
+    assert any("Hide rule blocked" in e for e in rep_blocked.errors)
+
+    # Explicit opt-in places Hide rules strictly BELOW NeverSink Economy layers ([[1200]])
+    opt_in = FilterOverlaySpec(
+        name="OptInHide",
+        stage="endgame",
+        allow_hide_rules=True,
+        hide_off_archetype_classes=["Two Hand Maces"],
+    )
+    res = compile_filter_overlay(
+        opt_in,
+        sqlite_path=SQLITE_DB,
+        neversink_repo_dir=NEVERSINK_DIR,
+        output_dir=tmp_path,
+    )
+    txt = (tmp_path / "OptInHide_endgame.filter").read_text(encoding="utf-8")
+    assert txt.index("# [[0700]] Economy Crafting Bases") < txt.index("LOW-PRIORITY HIDE RULES")
+    assert res.change_report["hidden_count"] == 1
+    assert "LOW_PRIORITY_HIDE_BELOW_ECONOMY" in res.change_report["economy_safety"]
+
+
+@pytest.mark.skipif(
+    not (SQLITE_DB.is_file() and NEVERSINK_DIR.is_dir()),
+    reason="SQLite DB or vendor NeverSink repo not present",
+)
+def test_overlay_validation_compile_and_change_report(tmp_path: Path) -> None:
     spec = FilterOverlaySpec(
         name="Invoker_Frost_Test",
         stage="endgame",
@@ -89,7 +131,6 @@ def test_overlay_validation_and_compile(tmp_path: Path) -> None:
             ),
         ],
         min_uncut_gem_level=19,
-        hide_off_archetype_classes=["Two Hand Maces"],
     )
     rep = validate_overlay(spec, sqlite_path=SQLITE_DB, neversink_repo_dir=NEVERSINK_DIR)
     assert rep.valid, f"Unexpected errors: {rep.errors}"
@@ -103,11 +144,14 @@ def test_overlay_validation_and_compile(tmp_path: Path) -> None:
         output_dir=tmp_path,
         export_to_poe2=False,
     )
-    assert res.rules_generated == 4
+    assert res.rules_generated == 3
+    assert res.change_report["added_count"] == 3
+    assert res.change_report["hidden_count"] == 0
+    assert "SAFE_ADDITIVE_ONLY" in res.change_report["economy_safety"]
+    assert "Что добавлено поверх NeverSink" in res.report_markdown
+    assert "Ничего дополнительно не скрыто" in res.report_markdown
+
     filter_file = tmp_path / "Invoker_Frost_Test_endgame.filter"
-    yaml_file = tmp_path / "Invoker_Frost_Test_endgame_overlay.yaml"
-    assert filter_file.is_file()
-    assert yaml_file.is_file()
     txt = filter_file.read_text(encoding="utf-8")
     assert 'BaseType == "Crescent Quarterstaff"' in txt
     assert 'Class == "Quarterstaves"' in txt
@@ -140,7 +184,7 @@ def test_overlay_validation_catches_typos() -> None:
     not (SQLITE_DB.is_file() and NEVERSINK_DIR.is_dir()),
     reason="SQLite DB or vendor NeverSink repo not present",
 )
-def test_draft_overlay_from_minimal_build_xml(tmp_path: Path) -> None:
+def test_draft_overlay_from_share_code(tmp_path: Path) -> None:
     xml = """<?xml version="1.0" encoding="UTF-8"?>
 <PathOfBuilding2>
   <Items>
@@ -156,12 +200,15 @@ Sleek Jacket
     <Slot name="Body Armour" itemId="2"/>
   </Items>
 </PathOfBuilding2>"""
+    share_code = encode_pob2_share_code(xml)
     spec = draft_overlay_from_build_xml(
-        xml,
+        share_code,
         build_name="InvokerDraft",
-        stage="comfort",
+        stage="early_maps",
         sqlite_path=SQLITE_DB,
     )
+    assert spec.allow_hide_rules is False
+    assert spec.resolved_strictness() == "2-SEMI-STRICT"
     rep = validate_overlay(spec, sqlite_path=SQLITE_DB, neversink_repo_dir=NEVERSINK_DIR)
     assert rep.valid, f"Draft errors: {rep.errors}"
     assert rep.resolved_uniques.get("Matsya") == "Crescent Quarterstaff"
@@ -171,4 +218,5 @@ Sleek Jacket
         neversink_repo_dir=NEVERSINK_DIR,
         output_dir=tmp_path,
     )
+    assert res.change_report["hidden_count"] == 0
     assert res.rules_generated >= 2

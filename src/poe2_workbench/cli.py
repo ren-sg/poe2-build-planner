@@ -300,14 +300,24 @@ def filter_validate_cmd(
 @app.command("filter-compile")
 def filter_compile_cmd(
     overlay_yaml: Path | None = typer.Option(None, "--overlay", "-f", help="Path to filter_overlay.yaml"),
-    from_build: Path | None = typer.Option(None, "--from-build", "-b", help="Auto-draft & compile from a PoB2 .xml build"),
-    stage: str = typer.Option("endgame", "--stage", "-s", help="Progression stage: budget | comfort | endgame"),
+    from_build: Path | None = typer.Option(
+        None,
+        "--from-build",
+        "-b",
+        help="Auto-draft & compile from a PoB2 `_share_code.txt` or `.xml` build file",
+    ),
+    stage: str = typer.Option(
+        "endgame",
+        "--stage",
+        "-s",
+        help="Game stage: campaign | budget | early_maps | comfort | mid_maps | endgame | uber_endgame",
+    ),
     strictness: str | None = typer.Option(None, "--strictness", help="Override NeverSink strictness (e.g. 3-STRICT)"),
     style: str = typer.Option("DEFAULT", "--style", help="NeverSink style (DEFAULT, DARKMODE, VAAL, ...)"),
     out_dir: Path | None = typer.Option(None, "--out-dir", "-o", help="Output directory (defaults to build dir or filters/out)"),
     export_win: bool = typer.Option(False, "--export-win", help="Also copy compiled .filter to Windows PoE2 folder"),
 ) -> None:
-    """Compile a validated NeverSink `.filter` overlay from YAML or a PoB2 XML build."""
+    """Compile a validated, economy-safe NeverSink `.filter` overlay and print added/removed diff report."""
     from poe2_workbench.filters import (
         compile_filter_overlay,
         draft_overlay_from_build_xml,
@@ -324,12 +334,13 @@ def filter_compile_cmd(
         target_dir = out_dir or Path("filters/out")
     elif from_build is not None:
         if not from_build.is_file():
-            console.print(f"[red]Build XML not found: {from_build}[/red]")
+            console.print(f"[red]Build file not found: {from_build}[/red]")
             raise typer.Exit(code=1)
-        norm_stage = stage if stage in ("budget", "comfort", "endgame") else "endgame"
+        valid_stages = ("campaign", "budget", "early_maps", "comfort", "mid_maps", "endgame", "uber_endgame")
+        norm_stage = stage if stage in valid_stages else "endgame"
         spec = draft_overlay_from_build_xml(
             from_build.read_text(encoding="utf-8", errors="replace"),
-            build_name=from_build.stem,
+            build_name=from_build.stem.removesuffix("_share_code"),
             stage=norm_stage,  # type: ignore[arg-type]
             strictness=strictness,
             style=style,
@@ -337,7 +348,7 @@ def filter_compile_cmd(
         )
         target_dir = out_dir or from_build.parent
     else:
-        console.print("[red]Provide either --overlay <yaml> or --from-build <xml>[/red]")
+        console.print("[red]Provide either --overlay <yaml> or --from-build <share_code.txt|xml>[/red]")
         raise typer.Exit(code=1)
 
     res = compile_filter_overlay(
@@ -348,10 +359,8 @@ def filter_compile_cmd(
         export_to_poe2=export_win,
         poe2_win_filter_dir=cfg.poe2_win_filter_dir,
     )
-    console.print(
-        f"[green]Compiled {res.name} ({res.stage})[/green] on NeverSink v{res.neversink_version} "
-        f"[{res.strictness} / {res.style}] ({res.rules_generated} overlay rules):"
-    )
+    console.print(res.report_markdown)
+    console.print("\n[bold]Файлы:[/bold]")
     for wf in res.written_files:
         console.print(f"  - {wf}")
     for w in res.validation.warnings:

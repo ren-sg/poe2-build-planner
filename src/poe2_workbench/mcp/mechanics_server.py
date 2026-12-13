@@ -539,14 +539,22 @@ def filter_manager(
 
     if action == "draft_from_build":
         if not build_xml_path:
-            return {"error": "Provide `build_xml_path` (e.g. builds/2026-.../MyBuild.xml)"}
-        xml_file = Path(build_xml_path)
-        if not xml_file.is_file():
-            return {"error": f"Build XML not found: {build_xml_path}"}
-        norm_stage = stage if stage in ("budget", "comfort", "endgame") else "endgame"
+            return {
+                "error": "Provide `build_xml_path` (path to `_share_code.txt`, `.xml`, or a PoB2 URL/Share Code)"
+            }
+        raw_input = build_xml_path
+        src_path = Path(build_xml_path)
+        default_dir = Path("filters/out")
+        default_name = "WorkbenchBuild"
+        if src_path.is_file():
+            raw_input = src_path.read_text(encoding="utf-8", errors="replace")
+            default_dir = src_path.parent
+            default_name = src_path.stem.removesuffix("_share_code")
+        valid_stages = ("campaign", "budget", "early_maps", "comfort", "mid_maps", "endgame", "uber_endgame")
+        norm_stage = stage if stage in valid_stages else "endgame"
         spec = draft_overlay_from_build_xml(
-            xml_file.read_text(encoding="utf-8", errors="replace"),
-            build_name=build_name or xml_file.stem,
+            raw_input,
+            build_name=build_name or default_name,
             stage=norm_stage,  # type: ignore[arg-type]
             strictness=strictness,
             style=style,
@@ -562,7 +570,7 @@ def filter_manager(
             "validation": validation.to_dict(),
         }
         if compile_after_draft and validation.valid:
-            target_dir = Path(output_dir) if output_dir else xml_file.parent
+            target_dir = Path(output_dir) if output_dir else default_dir
             compiled = compile_filter_overlay(
                 spec,
                 sqlite_path=cfg.sqlite_path,

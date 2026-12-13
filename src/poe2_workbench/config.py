@@ -34,9 +34,7 @@ class Settings(BaseSettings):
     pob2_win_builds_dir: Path = Field(
         default=Path("/mnt/c/Users/qq/Documents/Path of Building (PoE2)/Builds")
     )
-    poe2_win_filter_dir: Path = Field(
-        default=Path("/mnt/c/Users/qq/Documents/My Games/Path of Exile 2")
-    )
+    poe2_win_filter_dir: Path = Field(default=Path("/mnt/c/Users/qq/Documents/My Games/Path of Exile 2"))
 
     pob2_worker_url: str = Field(default="http://127.0.0.1:7701")
     pob2_pool_size: int = Field(default=2)

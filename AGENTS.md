@@ -23,7 +23,8 @@
 - Damage conversion in PoE2 scales ONLY with modifiers to the final damage type (unlike PoE1).
 - Always validate hard build invariants: Resistance caps, EHP / Phys & Ele / Chaos Max Hits, Attribute requirements, and Spirit reservation budget (including meta/trigger gems and Weapon Set passive point splits).
 
-## 6. Playstyle Comfort & Progression Standard
-- Evaluate builds not only by DPS/EHP, but also by the 5-axis **Comfort Score (0–100)**: 1–4 active skills, AoE/clear feel, mobility/clear speed, Spirit/Mana/ES/Life sustain ergonomics, and low clunk.
+## 6. Playstyle Comfort, Defensive Balance & Progression Standard
+- Build synthesis priority MUST optimize the balanced triad: **Defense × DPS × Comfort** — never build glass-cannon "PoB warriors" and never build clunky 6+ button chores.
+- Evaluate builds by the 6-axis **Comfort Score (0–100)**: 1–4 active skills, AoE/clear feel, mobility/clear speed, Spirit/Mana/ES/Life sustain ergonomics, **Defensive Ergonomics & Layers** (Elemental/Chaos resists & max res, Armour/Evasion/Deflection/ES/Block/Guard/Ward/MoM/Damage-Taken-As, Stun & Ailment mitigation, reliable always-on vs conditional layers), and low clunk.
 - Respect saved `comfort_feedback` preferences from the user.
-- Present builds as a **3-stage Progression Curve** (`Budget → Comfort Breakpoint → Optimal Endgame`) with concrete examples of gear, 1–4 skill setups, Spirit aura budgets, and matching NeverSink filter rules.
+- Present builds as a **3-stage Progression Curve** (`Budget → Comfort Breakpoint → Optimal Endgame`) with concrete examples of gear, 1–4 skill setups, defensive layers, Spirit aura budgets, and matching NeverSink filter rules.

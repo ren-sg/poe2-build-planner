@@ -1,0 +1,192 @@
+"""SQLite + FTS5 + JSON1 schema for PoE2 Research Workbench."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCHEMA_VERSION = "1"
+
+DEFAULT_COMFORT_WEIGHTS = {
+    "button_economy": 0.20,
+    "clear_aoe": 0.20,
+    "mobility_clear_speed": 0.15,
+    "resource_sustain": 0.15,
+    "defensive_ergonomics": 0.20,
+    "clunk_penalty": 0.10,
+}
+
+DEFAULT_COMFORT_CONSTRAINTS = {
+    "priority_triad": ["defense", "dps", "comfort"],
+    "max_active_buttons": 4,
+    "prefer_auto_clear": True,
+    "min_spirit_margin": 0,
+    "avoid_flask_piano": True,
+    "require_ele_res_cap": True,
+    "min_chaos_res": 0,
+    "require_layered_defense": True,
+    "prefer_passive_defense": True,
+}
+
+DDL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS entities (
+    id TEXT PRIMARY KEY,
+    entity_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    slot TEXT NOT NULL DEFAULT '',
+    sub_type TEXT NOT NULL DEFAULT '',
+    base_name TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    search_text TEXT NOT NULL,
+    summary_mods TEXT NOT NULL DEFAULT '',
+    support_status TEXT NOT NULL DEFAULT 'NONE',
+    supported_mod_count INTEGER NOT NULL DEFAULT 0,
+    partial_mod_count INTEGER NOT NULL DEFAULT 0,
+    unsupported_mod_count INTEGER NOT NULL DEFAULT 0,
+    data_json TEXT NOT NULL DEFAULT '{}',
+    content_hash TEXT NOT NULL,
+    embed_eligible INTEGER NOT NULL DEFAULT 1,
+    dedup_group TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(entity_type);
+CREATE INDEX IF NOT EXISTS idx_entities_slot ON entities(slot);
+CREATE INDEX IF NOT EXISTS idx_entities_name ON entities(name);
+CREATE INDEX IF NOT EXISTS idx_entities_support ON entities(support_status);
+CREATE INDEX IF NOT EXISTS idx_entities_embed ON entities(embed_eligible);
+
+CREATE TABLE IF NOT EXISTS entity_mods (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    section TEXT NOT NULL,
+    line_index INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    support_status TEXT NOT NULL,
+    unparsed_extra TEXT,
+    parsed_mods_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE INDEX IF NOT EXISTS idx_entity_mods_entity ON entity_mods(entity_id);
+CREATE INDEX IF NOT EXISTS idx_entity_mods_status ON entity_mods(support_status);
+CREATE INDEX IF NOT EXISTS idx_entity_mods_section ON entity_mods(section);
+
+CREATE TABLE IF NOT EXISTS tree_nodes (
+    node_id INTEGER PRIMARY KEY,
+    entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    node_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    ascendancy_name TEXT,
+    class_start_index INTEGER,
+    x REAL,
+    y REAL,
+    group_id INTEGER,
+    orbit INTEGER,
+    orbit_index INTEGER,
+    recipe_json TEXT,
+    is_multiple_choice INTEGER NOT NULL DEFAULT 0,
+    unknown_flag INTEGER NOT NULL DEFAULT 0,
+    extra_flag INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_tree_nodes_type ON tree_nodes(node_type);
+CREATE INDEX IF NOT EXISTS idx_tree_nodes_asc ON tree_nodes(ascendancy_name);
+
+CREATE TABLE IF NOT EXISTS tree_edges (
+    src INTEGER NOT NULL,
+    dst INTEGER NOT NULL,
+    PRIMARY KEY (src, dst)
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(
+    entity_id UNINDEXED,
+    entity_type,
+    name,
+    slot,
+    tags,
+    search_text,
+    tokenize='porter unicode61 remove_diacritics 2'
+);
+
+-- Persistent tables preserved across game-data syncs
+CREATE TABLE IF NOT EXISTS embedding_cache (
+    entity_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    text_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (entity_id, model_id)
+);
+
+CREATE TABLE IF NOT EXISTS research_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic TEXT NOT NULL,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    entity_ids_json TEXT NOT NULL DEFAULT '[]',
+    verdict TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    pob2_commit TEXT,
+    is_stale INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS comfort_profiles (
+    name TEXT PRIMARY KEY,
+    weights_json TEXT NOT NULL,
+    constraints_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    rating INTEGER,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"""
+
+
+def connect_db(db_path: Path) -> sqlite3.Connection:
+    """Open SQLite connection with WAL mode and Row factory."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(db_path))
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode = WAL;")
+    con.execute("PRAGMA synchronous = NORMAL;")
+    con.execute("PRAGMA foreign_keys = ON;")
+    return con
+
+
+def ensure_schema(con: sqlite3.Connection) -> None:
+    """Create all tables, indexes, FTS5 table, and default comfort profile."""
+    con.executescript(DDL)
+    now = datetime.now(timezone.utc).isoformat()
+    con.execute(
+        """
+        INSERT OR IGNORE INTO comfort_profiles (name, weights_json, constraints_json, updated_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (
+            "default",
+            json.dumps(DEFAULT_COMFORT_WEIGHTS),
+            json.dumps(DEFAULT_COMFORT_CONSTRAINTS),
+            now,
+        ),
+    )
+    con.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+        ("schema_version", SCHEMA_VERSION),
+    )
+    con.commit()

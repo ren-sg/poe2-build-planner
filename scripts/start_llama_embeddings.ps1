@@ -21,7 +21,7 @@
 
 param(
     [string]$LlamaServerPath = "D:\AI\llama.cpp\llama-server.exe",
-    [string]$ModelPath = "D:\AI\models\multilingual-e5-large-q8_0.gguf",
+    [string]$ModelPath = "D:\AI\models\multilingual-e5-large-f16.gguf",
     [string]$BindHost = "0.0.0.0",
     [int]$Port = 8088,
     [int]$UbatchSize = 4096,

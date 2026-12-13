@@ -22,3 +22,6 @@ filters/out/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Temporary dev files and instructions
+.dev/

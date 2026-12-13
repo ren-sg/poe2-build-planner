@@ -71,9 +71,7 @@ def _check_git_repo(path: Path) -> tuple[str, str]:
     if not (path / ".git").exists():
         return "FAIL", f"missing ({path})"
     ok, commit = _run_cmd(["git", "-C", str(path), "rev-parse", "--short", "HEAD"])
-    ok_branch, branch = _run_cmd(
-        ["git", "-C", str(path), "rev-parse", "--abbrev-ref", "HEAD"]
-    )
+    ok_branch, branch = _run_cmd(["git", "-C", str(path), "rev-parse", "--abbrev-ref", "HEAD"])
     if not ok:
         return "WARN", f"git error in {path}"
     branch_str = branch if ok_branch else "?"
@@ -90,10 +88,7 @@ def _check_qdrant(settings: Settings) -> tuple[str, str]:
             col_resp = httpx.get(f"{url}/collections", timeout=2.5)
             cols = []
             if col_resp.status_code == 200:
-                cols = [
-                    c["name"]
-                    for c in col_resp.json().get("result", {}).get("collections", [])
-                ]
+                cols = [c["name"] for c in col_resp.json().get("result", {}).get("collections", [])]
             return "OK", f"readyz 200 ({ms:.1f} ms) | collections={cols}"
         return "FAIL", f"HTTP {resp.status_code} at {url}/readyz"
     except Exception as exc:

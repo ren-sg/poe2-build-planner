@@ -1,0 +1,500 @@
+"""poe2-mechanics-mcp: Token-budgeted FastMCP server for PoE2 first-principles research."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastmcp import FastMCP
+
+from poe2_workbench.config import Settings, get_settings
+from poe2_workbench.db.schema import connect_db, ensure_schema
+from poe2_workbench.doctor import _read_meminfo_gib
+from poe2_workbench.etl.diff import diff_sqlite_snapshots
+from poe2_workbench.etl.patch_notes import get_patch_note_alerts, ingest_patch_notes
+from poe2_workbench.graphs.mechanics_graph import MechanicsGraph
+from poe2_workbench.graphs.tree_graph import PassiveTreeGraph
+from poe2_workbench.search.hybrid import HybridSearcher
+
+mcp = FastMCP(
+    "poe2-mechanics-mcp",
+    instructions=(
+        "First-principles Path of Exile 2 mechanics research server. "
+        "Use compact searches, mechanics graph synergy queries, red-mod audits, "
+        "passive tree planning, patch diffs, and research_ledger memory."
+    ),
+)
+
+# Lazy process-wide caches (reloaded automatically if SQLite mtime changes)
+_cache_state: dict[str, Any] = {
+    "db_mtime": None,
+    "tree_graph": None,
+    "mech_graph": None,
+    "searcher": None,
+}
+
+
+def _cfg() -> Settings:
+    return get_settings()
+
+
+def _ensure_fresh_caches(cfg: Settings) -> None:
+    mtime = cfg.sqlite_path.stat().st_mtime if cfg.sqlite_path.is_file() else None
+    if _cache_state["db_mtime"] != mtime:
+        _cache_state["tree_graph"] = None
+        _cache_state["mech_graph"] = None
+        _cache_state["db_mtime"] = mtime
+
+
+def _get_tree_graph() -> PassiveTreeGraph:
+    cfg = _cfg()
+    _ensure_fresh_caches(cfg)
+    if _cache_state["tree_graph"] is None:
+        _cache_state["tree_graph"] = PassiveTreeGraph(cfg.sqlite_path)
+    return _cache_state["tree_graph"]
+
+
+def _get_mech_graph() -> MechanicsGraph:
+    cfg = _cfg()
+    _ensure_fresh_caches(cfg)
+    if _cache_state["mech_graph"] is None:
+        _cache_state["mech_graph"] = MechanicsGraph(cfg.sqlite_path)
+    return _cache_state["mech_graph"]
+
+
+def _get_searcher() -> HybridSearcher:
+    cfg = _cfg()
+    if _cache_state["searcher"] is None:
+        _cache_state["searcher"] = HybridSearcher(cfg)
+    return _cache_state["searcher"]
+
+
+@mcp.tool()
+def search_entities(
+    query: str,
+    mode: str = "hybrid",
+    entity_types: list[str] | None = None,
+    slot: str | None = None,
+    support_filter: str | None = None,
+    tags: list[str] | None = None,
+    limit: int = 12,
+) -> dict[str, Any]:
+    """Hybrid RU/EN search over PoE2 entities (Qdrant dense + SQLite FTS5 RRF).
+
+    Returns compact entity projections to minimize token usage.
+    """
+    clamped = max(1, min(limit, 30))
+    hits, meta = _get_searcher().search(
+        query,
+        mode=mode,
+        entity_types=entity_types,
+        slot=slot,
+        support_filter=support_filter,
+        tags=tags,
+        limit=clamped,
+    )
+    return {
+        "meta": meta,
+        "count": len(hits),
+        "hits": [h.to_compact_dict() for h in hits],
+    }
+
+
+@mcp.tool()
+def get_entity_detail(
+    entity_id: str,
+    include_parsed_mods: bool = True,
+    include_scaling: bool = False,
+) -> dict[str, Any]:
+    """Get full structured details for one entity, including per-mod PoB2 support status (red mods)."""
+    cfg = _cfg()
+    con = sqlite3.connect(str(cfg.sqlite_path))
+    con.row_factory = sqlite3.Row
+    row = con.execute("SELECT * FROM entities WHERE id = ?", (entity_id,)).fetchone()
+    if not row:
+        # Try case-insensitive name match fallback
+        row = con.execute(
+            "SELECT * FROM entities WHERE LOWER(name) = LOWER(?) LIMIT 1",
+            (entity_id,),
+        ).fetchone()
+    if not row:
+        con.close()
+        return {"error": f"Entity not found: {entity_id!r}"}
+
+    eid = str(row["id"])
+    mod_rows = con.execute(
+        """
+        SELECT section, text, support_status, unparsed_extra, parsed_mods_json
+        FROM entity_mods
+        WHERE entity_id = ?
+        ORDER BY line_index
+        """,
+        (eid,),
+    ).fetchall()
+    con.close()
+
+    data = json.loads(row["data_json"] or "{}")
+    if not include_scaling and "scaling_summary" in data:
+        data.pop("scaling_summary", None)
+
+    mods_out: list[dict[str, Any]] = []
+    for m in mod_rows:
+        entry: dict[str, Any] = {
+            "section": m["section"],
+            "text": m["text"],
+            "support": m["support_status"],
+        }
+        if m["unparsed_extra"]:
+            entry["unparsed_extra"] = m["unparsed_extra"]
+        if include_parsed_mods:
+            ast = json.loads(m["parsed_mods_json"] or "[]")
+            if ast:
+                entry["parsed_ast"] = ast
+        mods_out.append(entry)
+
+    return {
+        "id": eid,
+        "entity_type": row["entity_type"],
+        "name": row["name"],
+        "slot": row["slot"],
+        "sub_type": row["sub_type"],
+        "base_name": row["base_name"],
+        "tags": json.loads(row["tags_json"] or "[]"),
+        "support_summary": {
+            "status": row["support_status"],
+            "supported": row["supported_mod_count"],
+            "partial": row["partial_mod_count"],
+            "unsupported": row["unsupported_mod_count"],
+        },
+        "data": data,
+        "mods": mods_out,
+    }
+
+
+@mcp.tool()
+def query_mechanics_graph(
+    action: str = "synergies",
+    concept: str | None = None,
+    concepts: list[str] | None = None,
+    relation: str | None = None,
+    entity_types: list[str] | None = None,
+    include_unsupported: bool = True,
+    limit: int = 15,
+) -> dict[str, Any]:
+    """Query the first-principles PoE2 Mechanics Interaction Graph (including red/unsupported mods).
+
+    Actions:
+    - `concepts`: list all tracked mechanic & defensive concepts with connected counts.
+    - `concept`: list entities linked to one `concept` (optionally filtered by `relation` e.g. GENERATES/CONSUMES/TRIGGERS/DEFENDS_WITH).
+    - `synergies`: find producer->consumer chains and multi-concept bridge entities across `concepts`.
+    """
+    mg = _get_mech_graph()
+    clamped = max(1, min(limit, 40))
+    if action == "concepts":
+        return {"concepts": mg.list_concepts()}
+    if action == "concept":
+        if not concept:
+            return {"error": "Provide `concept` for action='concept'"}
+        return mg.query_concept(
+            concept,
+            relation=relation,
+            entity_types=entity_types,
+            include_unsupported=include_unsupported,
+            limit=clamped,
+        )
+    if action == "synergies":
+        c_list = concepts or ([concept] if concept else [])
+        if not c_list:
+            return {"error": "Provide `concepts` list for action='synergies'"}
+        return mg.find_synergy_chains(
+            c_list,
+            include_unsupported=include_unsupported,
+            limit=clamped,
+        )
+    return {"error": f"Unknown action: {action!r}. Use 'concepts', 'concept', or 'synergies'."}
+
+
+@mcp.tool()
+def audit_unsupported_mods(
+    entity_ids: list[str] | None = None,
+    entity_type: str | None = None,
+    slot: str | None = None,
+    limit: int = 25,
+) -> dict[str, Any]:
+    """Audit PoB2 ModParser blind spots (UNSUPPORTED / PARTIAL red mods) before trusting calculations."""
+    cfg = _cfg()
+    con = sqlite3.connect(str(cfg.sqlite_path))
+    con.row_factory = sqlite3.Row
+    clamped = max(1, min(limit, 60))
+
+    sql = """
+        SELECT e.id, e.entity_type, e.name, e.slot, m.section, m.text, m.support_status, m.unparsed_extra
+        FROM entity_mods m
+        JOIN entities e ON e.id = m.entity_id
+        WHERE m.section != 'description'
+          AND m.support_status IN ('UNSUPPORTED_UNPARSED', 'UNSUPPORTED_EXPLICIT', 'PARTIAL')
+    """
+    params: list[Any] = []
+    if entity_ids:
+        ph = ",".join("?" for _ in entity_ids)
+        sql += f" AND e.id IN ({ph})"
+        params.extend(entity_ids)
+    if entity_type:
+        sql += " AND e.entity_type = ?"
+        params.append(entity_type)
+    if slot:
+        sql += " AND LOWER(e.slot) = LOWER(?)"
+        params.append(slot)
+    sql += " ORDER BY e.entity_type, e.name LIMIT ?"
+    params.append(clamped)
+
+    rows = [dict(r) for r in con.execute(sql, params).fetchall()]
+    con.close()
+    return {
+        "red_or_partial_count": len(rows),
+        "mods": rows,
+        "protocol_note": "Never assume a red mod is weak because PoB2 outputs 0; tag any Custom Mod workaround as ESTIMATED.",
+    }
+
+
+@mcp.tool()
+def tree_plan(
+    action: str,
+    start: str | None = None,
+    target: str | None = None,
+    targets: list[str] | None = None,
+    shared_targets: list[str] | None = None,
+    set1_targets: list[str] | None = None,
+    set2_targets: list[str] | None = None,
+    socket_ref: str | None = None,
+    radius: str = "large",
+    query: str = "",
+    limit: int = 20,
+) -> dict[str, Any]:
+    """Passive skill tree planner (NetworkX): shortest_path, steiner, weapon_set_split, jewel_radius, anoints."""
+    tg = _get_tree_graph()
+    if action == "shortest_path":
+        if not start or not target:
+            return {"error": "Provide `start` and `target`"}
+        return tg.shortest_path(start, target)
+    if action == "steiner":
+        if not start or not targets:
+            return {"error": "Provide `start` and `targets` list"}
+        return tg.plan_steiner(start, targets)
+    if action == "weapon_set_split":
+        if not start:
+            return {"error": "Provide `start`"}
+        return tg.plan_weapon_set_split(
+            start,
+            shared_targets=shared_targets or [],
+            set1_targets=set1_targets or [],
+            set2_targets=set2_targets or [],
+        )
+    if action == "jewel_radius":
+        if not socket_ref:
+            return {"error": "Provide `socket_ref` (node_id)"}
+        return tg.nodes_in_jewel_radius(socket_ref, radius=radius, limit=limit)
+    if action == "anoints":
+        return {"anoints": tg.list_anoints(query=query, limit=limit)}
+    return {
+        "error": f"Unknown action {action!r}. Use shortest_path, steiner, weapon_set_split, jewel_radius, or anoints."
+    }
+
+
+@mcp.tool()
+def patch_diff(
+    action: str = "alerts",
+    old_db_path: str | None = None,
+    source: str | None = None,
+    version: str | None = None,
+    title: str | None = None,
+    limit: int = 25,
+) -> dict[str, Any]:
+    """Track game updates: diff SQLite snapshots, ingest official PoE2 patch notes URLs, or list pending alerts."""
+    cfg = _cfg()
+    if action == "alerts":
+        return {"alerts": get_patch_note_alerts(cfg.sqlite_path, version=version, limit=limit)}
+    if action == "ingest_patch_notes":
+        if not source or not version:
+            return {"error": "Provide `source` (URL or file path) and `version`"}
+        res = ingest_patch_notes(source=source, version=version, db_path=cfg.sqlite_path, title=title)
+        return {
+            "patch_note_id": res.patch_note_id,
+            "version": res.version,
+            "bullets_parsed": res.bullets_parsed,
+            "entity_mentions": res.entity_mentions,
+            "unique_entities_affected": res.unique_entities_affected,
+            "stale_ledger_ids": res.stale_ledger_ids,
+        }
+    if action == "diff_snapshots":
+        if not old_db_path:
+            snap_dir = cfg.sqlite_path.parent / "snapshots"
+            snaps = sorted(snap_dir.glob("*.db")) if snap_dir.is_dir() else []
+            if not snaps:
+                return {"error": "No snapshots found in data/snapshots/. Provide `old_db_path`."}
+            old_path = snaps[-1]
+        else:
+            old_path = Path(old_db_path)
+        rep = diff_sqlite_snapshots(old_path, cfg.sqlite_path, mark_stale_in_new=False)
+        return {
+            "from": f"{rep.old_tree_version}@{rep.old_commit}",
+            "to": f"{rep.new_tree_version}@{rep.new_commit}",
+            "added_count": len(rep.added_entities),
+            "removed_count": len(rep.removed_entities),
+            "modified_count": len(rep.modified_entities),
+            "red_to_green": [vars(x) for x in rep.red_to_green[:limit]],
+            "green_to_red": [vars(x) for x in rep.green_to_red[:limit]],
+            "markdown_preview": rep.to_markdown(max_items=15),
+        }
+    return {"error": f"Unknown action {action!r}. Use 'alerts', 'ingest_patch_notes', or 'diff_snapshots'."}
+
+
+@mcp.tool()
+def research_ledger(
+    action: str = "list",
+    topic: str | None = None,
+    query: str | None = None,
+    tags: list[str] | None = None,
+    entity_ids: list[str] | None = None,
+    verdict: str | None = None,
+    summary: str | None = None,
+    details: dict[str, Any] | None = None,
+    target_type: str | None = None,
+    target_id: str | None = None,
+    rating: int | None = None,
+    note: str | None = None,
+    limit: int = 15,
+) -> dict[str, Any]:
+    """Persistent verified mechanics ledger + user Comfort Score feedback loop (Defense × DPS × Comfort)."""
+    cfg = _cfg()
+    con = connect_db(cfg.sqlite_path)
+    ensure_schema(con)
+    now = datetime.now(timezone.utc).isoformat()
+
+    if action == "save":
+        if not topic or not verdict or not summary:
+            con.close()
+            return {"error": "Provide `topic`, `verdict`, and `summary` for action='save'"}
+        meta_row = con.execute("SELECT value FROM meta WHERE key = 'pob2_commit'").fetchone()
+        commit = meta_row["value"] if meta_row else "unknown"
+        with con:
+            cur = con.execute(
+                """
+                INSERT INTO research_ledger
+                    (topic, tags_json, entity_ids_json, verdict, summary, details_json, pob2_commit, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    topic,
+                    json.dumps(tags or [], ensure_ascii=False),
+                    json.dumps(entity_ids or [], ensure_ascii=False),
+                    verdict,
+                    summary,
+                    json.dumps(details or {}, ensure_ascii=False),
+                    commit,
+                    now,
+                    now,
+                ),
+            )
+            rid = int(cur.lastrowid)
+        con.close()
+        return {"saved_id": rid, "topic": topic, "verdict": verdict, "pob2_commit": commit}
+
+    if action in {"list", "search"}:
+        sql = "SELECT id, topic, tags_json, entity_ids_json, verdict, summary, pob2_commit, is_stale, updated_at FROM research_ledger"
+        params: list[Any] = []
+        if query:
+            sql += " WHERE topic LIKE ? OR summary LIKE ? OR tags_json LIKE ?"
+            like = f"%{query}%"
+            params.extend([like, like, like])
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        rows = [
+            {
+                "id": r["id"],
+                "topic": r["topic"],
+                "tags": json.loads(r["tags_json"] or "[]"),
+                "entity_ids": json.loads(r["entity_ids_json"] or "[]"),
+                "verdict": r["verdict"],
+                "summary": r["summary"],
+                "pob2_commit": r["pob2_commit"],
+                "is_stale": bool(r["is_stale"]),
+                "updated_at": r["updated_at"],
+            }
+            for r in con.execute(sql, params).fetchall()
+        ]
+        con.close()
+        return {"entries": rows}
+
+    if action == "comfort_feedback":
+        if not target_type or not target_id or not note:
+            con.close()
+            return {"error": "Provide `target_type`, `target_id`, and `note` for comfort_feedback"}
+        with con:
+            cur = con.execute(
+                """
+                INSERT INTO user_feedback (target_type, target_id, rating, tags_json, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (target_type, target_id, rating, json.dumps(tags or [], ensure_ascii=False), note, now),
+            )
+            fid = int(cur.lastrowid)
+        con.close()
+        return {"feedback_id": fid, "target_type": target_type, "target_id": target_id, "rating": rating}
+
+    if action == "get_comfort_profile":
+        prof = con.execute("SELECT * FROM comfort_profiles WHERE name = 'default'").fetchone()
+        fb = [
+            dict(r)
+            for r in con.execute(
+                "SELECT id, target_type, target_id, rating, tags_json, note, created_at FROM user_feedback ORDER BY id DESC LIMIT 10"
+            ).fetchall()
+        ]
+        con.close()
+        return {
+            "weights": json.loads(prof["weights_json"]) if prof else {},
+            "constraints": json.loads(prof["constraints_json"]) if prof else {},
+            "recent_feedback": fb,
+        }
+
+    con.close()
+    return {
+        "error": f"Unknown action {action!r}. Use list, search, save, comfort_feedback, or get_comfort_profile."
+    }
+
+
+@mcp.tool()
+def workbench_status() -> dict[str, Any]:
+    """Compact telemetry: PoB2 version, entity counts, WSL2 RAM, and stale research notes."""
+    cfg = _cfg()
+    con = connect_db(cfg.sqlite_path)
+    ensure_schema(con)
+    meta = {r["key"]: r["value"] for r in con.execute("SELECT key, value FROM meta")}
+    stale_count = con.execute("SELECT COUNT(*) FROM research_ledger WHERE is_stale = 1").fetchone()[0]
+    pending_pn = con.execute(
+        "SELECT COUNT(*) FROM patch_note_mentions WHERE status = 'PENDING_IN_POB2'"
+    ).fetchone()[0]
+    con.close()
+    tot, avail, pct = _read_meminfo_gib()
+    return {
+        "pob2_commit": meta.get("pob2_commit"),
+        "pob2_tree_version": meta.get("pob2_tree_version"),
+        "entities_count": int(meta.get("entities_count", 0)),
+        "embed_eligible_count": int(meta.get("embed_eligible_count", 0)),
+        "stale_research_notes": stale_count,
+        "pending_patch_note_alerts": pending_pn,
+        "wsl2_ram_used_pct": round(pct, 1),
+        "wsl2_ram_avail_gib": round(avail, 2),
+    }
+
+
+def main() -> None:
+    """Run poe2-mechanics-mcp over stdio."""
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

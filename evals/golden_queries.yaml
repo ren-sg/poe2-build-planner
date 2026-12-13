@@ -1,0 +1,173 @@
+# Golden Retrieval Evaluation Dataset (RU + EN) for PoE2 Research Workbench
+# All expected_ids are verified against PoB2 tree 1_0 SQLite DB.
+
+queries:
+  # --- Russian conceptual & cross-lingual queries ---
+  - id: ru_01_resonance_charges
+    lang: ru
+    category: charges
+    query: "получать заряды ярости вместо зарядов энергии кейстоун"
+    entity_types: ["keystone"]
+    expected_ids: ["node:25520"]
+
+  - id: ru_02_chaos_immunity
+    lang: ru
+    category: defense
+    query: "полный иммунитет к урону хаосом но максимум здоровья 1"
+    entity_types: ["keystone"]
+    expected_ids: ["node:56349"]
+
+  - id: ru_03_mom_mana_defense
+    lang: ru
+    category: defense
+    query: "урон принимается из маны вместо здоровья кейстоун"
+    entity_types: ["keystone"]
+    expected_ids: ["node:45918"]
+
+  - id: ru_04_eldritch_battery
+    lang: ru
+    category: defense
+    query: "конвертировать весь энергощит в ману кейстоун"
+    entity_types: ["keystone"]
+    expected_ids: ["node:57513"]
+
+  - id: ru_05_matsya_freeze_consume
+    lang: ru
+    category: red_mod_synergy
+    query: "боевой посох заморозку можно поглотить дополнительный раз"
+    entity_types: ["unique"]
+    expected_ids: ["unique:matsya"]
+
+  - id: ru_06_polcirkeln_shatter
+    lang: ru
+    category: clear_aoe
+    query: "кольцо чтобы охлаждённые враги раскалывались как замороженные"
+    entity_types: ["unique"]
+    expected_ids: ["unique:polcirkeln"]
+
+  - id: ru_07_beacon_crit_resist
+    lang: ru
+    category: offense
+    query: "критические удары игнорируют стихийные сопротивления врагов амулет"
+    entity_types: ["unique"]
+    expected_ids: ["unique:beacon_of_azis"]
+
+  - id: ru_08_original_sin_conversion
+    lang: ru
+    category: conversion
+    query: "весь стихийный урон конвертируется в урон хаосом кольцо"
+    entity_types: ["unique"]
+    expected_ids: ["unique:original_sin"]
+
+  - id: ru_09_svalinn_lucky_block
+    lang: ru
+    category: defense
+    query: "щит с удачным шансом блока и защитой"
+    entity_types: ["unique"]
+    expected_ids: ["unique:svalinn", "unique:the_surrender"]
+
+  - id: ru_10_ghost_dance_evasion_es
+    lang: ru
+    category: defense
+    query: "восстановление энергощита от уклонения при получении удара"
+    entity_types: ["active_skill"]
+    expected_ids: ["skill:GhostDancePlayer"]
+
+  - id: ru_11_herald_of_ice_clear
+    lang: ru
+    category: clear_aoe
+    query: "взрыв льда при раскалывании замороженного врага зачистка"
+    entity_types: ["active_skill"]
+    expected_ids: ["skill:HeraldOfIcePlayer"]
+
+  - id: ru_12_cast_on_crit_meta
+    lang: ru
+    category: trigger
+    query: "автоматический запуск заклинаний при критическом ударе мета скилл"
+    entity_types: ["active_skill"]
+    expected_ids: ["skill:MetaCastOnCritPlayer"]
+
+  - id: ru_13_blink_mobility
+    lang: ru
+    category: mobility
+    query: "телепортация вместо переката быстрое передвижение"
+    entity_types: ["active_skill"]
+    expected_ids: ["skill:BlinkReservationPlayer"]
+
+  - id: ru_14_deflection_defense
+    lang: ru
+    category: defense
+    query: "механика отражения ударов deflection защита на дереве"
+    entity_types: ["keystone", "notable"]
+    expected_ids: ["node:19288", "node:9652", "node:34541"]
+
+  - id: ru_15_volls_power_charge
+    lang: ru
+    category: charges
+    query: "броня дающая заряд энергии при критическом ударе"
+    entity_types: ["unique"]
+    expected_ids: ["unique:voll_s_protector"]
+
+  - id: ru_16_attribute_stacking
+    lang: ru
+    category: scaling
+    query: "огромный бонус ко всем атрибутам или урон от интеллекта и ловкости"
+    entity_types: ["unique"]
+    expected_ids: ["unique:astramentis", "unique:hand_of_wisdom_and_action"]
+
+  # --- English exact & conceptual queries ---
+  - id: en_01_quarterstaff_freeze_unique
+    lang: en
+    category: red_mod_synergy
+    query: "quarterstaff freeze can be consumed additional time"
+    entity_types: ["unique"]
+    expected_ids: ["unique:matsya"]
+
+  - id: en_02_ice_strike_charged_staff
+    lang: en
+    category: quarterstaff
+    query: "quarterstaff cold melee attack convert physical to cold"
+    entity_types: ["active_skill"]
+    expected_ids: ["skill:IceStrikePlayer", "skill:ShatteringPalmPlayer"]
+
+  - id: en_03_combat_frenzy_charges
+    lang: en
+    category: charges
+    query: "gain frenzy charge when you freeze electrocute or pin enemy"
+    entity_types: ["active_skill"]
+    expected_ids: ["skill:CombatFrenzyPlayer"]
+
+  - id: en_04_grim_feast_es
+    lang: en
+    category: defense
+    query: "energy shield remnants overflow recover energy shield"
+    entity_types: ["active_skill"]
+    expected_ids: ["skill:GrimFeastPlayer"]
+
+  - id: en_05_wind_dancer_evasion
+    lang: en
+    category: defense
+    query: "more evasion rating stages gale force when hit"
+    entity_types: ["active_skill"]
+    expected_ids: ["skill:WindDancerPlayer"]
+
+  - id: en_06_atziri_disdain_es_bypass
+    lang: en
+    category: defense
+    query: "gain maximum life as extra maximum energy shield damage bypasses"
+    entity_types: ["unique"]
+    expected_ids: ["unique:atziri_s_disdain"]
+
+  - id: en_07_anvil_block
+    lang: en
+    category: defense
+    query: "amulet chance to block maximum block life on block"
+    entity_types: ["unique"]
+    expected_ids: ["unique:the_anvil"]
+
+  - id: en_08_tempest_bell_combo
+    lang: en
+    category: quarterstaff
+    query: "quarterstaff combo bell shockwave ailments when struck"
+    entity_types: ["active_skill"]
+    expected_ids: ["skill:TempestBellPlayer"]

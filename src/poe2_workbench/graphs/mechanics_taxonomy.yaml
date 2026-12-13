@@ -1,0 +1,224 @@
+# Deterministic PoE2 Mechanics Taxonomy for the First-Principles Interaction Graph.
+# Covers both PoB2 parsed AST mod names and raw text patterns (including RED/unsupported mods!).
+
+concepts:
+  # --- Charges & Special Resources ---
+  PowerCharge:
+    category: resource
+    ast_patterns: ["PowerCharge", "PowerChargesMax"]
+    relations:
+      GENERATES: ["gain (?:a |an additional |\\d+ )?power charge", "chance to gain a power charge"]
+      CONSUMES: ["consume.*power charge", "expend.*power charge", "spend.*power charge", "remove.*power charge", "instead of power charge"]
+      SCALES_WITH: ["per power charge", "maximum power charge", "power charge"]
+
+  FrenzyCharge:
+    category: resource
+    ast_patterns: ["FrenzyCharge", "FrenzyChargesMax"]
+    relations:
+      GENERATES: ["gain (?:a |an additional |\\d+ )?frenzy charge", "chance to gain a frenzy charge"]
+      CONSUMES: ["consume.*frenzy charge", "expend.*frenzy charge", "spend.*frenzy charge", "instead of frenzy charge"]
+      SCALES_WITH: ["per frenzy charge", "maximum frenzy charge", "frenzy charge"]
+
+  EnduranceCharge:
+    category: resource
+    ast_patterns: ["EnduranceCharge", "EnduranceChargesMax"]
+    relations:
+      GENERATES: ["gain (?:a |an additional |\\d+ )?endurance charge", "chance to gain an endurance charge"]
+      CONSUMES: ["consume.*endurance charge", "expend.*endurance charge", "spend.*endurance charge"]
+      SCALES_WITH: ["per endurance charge", "maximum endurance charge", "endurance charge"]
+
+  Spirit:
+    category: resource
+    ast_patterns: ["Spirit", "SpiritReserved"]
+    relations:
+      GENERATES: ["\\+\\d+.*to spirit", "increased spirit", "maximum spirit"]
+      CONSUMES: ["spirit reservation", "reservation efficiency", "reserves? .*spirit"]
+      SCALES_WITH: ["per .*spirit", "unreserved spirit", "spirit"]
+
+  # --- Ailments & Crowd Control ---
+  Freeze:
+    category: ailment
+    ast_patterns: ["Freeze", "EnemyFrozen", "Chill"]
+    relations:
+      GENERATES: ["freeze buildup", "chance to freeze", "always freeze", "inflict freeze", "causes? freeze"]
+      CONSUMES: ["consume.*freeze", "freeze.*consum", "shatter", "frozen enemies.*explode"]
+      TRIGGERS: ["when you freeze", "on freeze", "cast on freeze", "if you.*frozen"]
+      SCALES_WITH: ["against frozen", "freeze duration", "freeze magnitude", "while.*frozen"]
+
+  Shock:
+    category: ailment
+    ast_patterns: ["Shock", "EnemyShocked"]
+    relations:
+      GENERATES: ["chance to shock", "shock buildup", "always shock", "inflict shock"]
+      CONSUMES: ["consume.*shock", "remove.*shock"]
+      TRIGGERS: ["when you shock", "on shock", "cast on shock"]
+      SCALES_WITH: ["shock magnitude", "shock effect", "against shocked", "shock duration"]
+
+  Ignite:
+    category: ailment
+    ast_patterns: ["Ignite", "EnemyIgnited"]
+    relations:
+      GENERATES: ["chance to ignite", "flammability", "always ignite", "inflict ignite"]
+      CONSUMES: ["consume.*ignite"]
+      TRIGGERS: ["when you ignite", "on ignite", "cast on ignite"]
+      SCALES_WITH: ["ignite magnitude", "ignite duration", "against ignited", "burning"]
+
+  Bleed:
+    category: ailment
+    ast_patterns: ["Bleed", "EnemyBleeding"]
+    relations:
+      GENERATES: ["chance to bleed", "inflict bleed", "aggravate.*bleed"]
+      CONSUMES: ["consume.*bleed"]
+      SCALES_WITH: ["bleed magnitude", "bleed duration", "against bleeding"]
+
+  Poison:
+    category: ailment
+    ast_patterns: ["Poison", "EnemyPoisoned"]
+    relations:
+      GENERATES: ["chance to poison", "inflict poison", "additional poison"]
+      SCALES_WITH: ["poison magnitude", "poison duration", "poison stack", "against poisoned"]
+
+  Electrocute:
+    category: ailment
+    ast_patterns: ["Electrocute"]
+    relations:
+      GENERATES: ["electrocute buildup", "can electrocute", "inflict electrocute"]
+      SCALES_WITH: ["electrocuted", "electrocute"]
+
+  Pin:
+    category: ailment
+    ast_patterns: ["Pin"]
+    relations:
+      GENERATES: ["pin buildup", "can pin", "inflict pin"]
+      SCALES_WITH: ["pinned", "pin"]
+
+  # --- Weapons, Swap & Core PoE2 Mechanics ---
+  Quarterstaff:
+    category: weapon
+    ast_patterns: ["UsingQuarterstaff", "Quarterstaff"]
+    relations:
+      SCALES_WITH: ["quarterstaff", "quarterstaves"]
+
+  WeaponSwap:
+    category: mechanic
+    ast_patterns: ["WeaponSwap", "WeaponSet"]
+    relations:
+      TRIGGERS: ["weapon swap", "swap.*weapon", "swapping weapons", "weapon set"]
+      SCALES_WITH: ["weapon swap speed", "weapon set"]
+
+  DamageConversion:
+    category: offense
+    ast_patterns: ["ConvertToCold", "ConvertToFire", "ConvertToLightning", "ConvertToChaos", "ConvertToPhysical"]
+    relations:
+      CONVERTS_TO: ["converted to (?:cold|fire|lightning|chaos|physical)", "damage conversion"]
+
+  GainAsExtra:
+    category: offense
+    ast_patterns: ["GainAsCold", "GainAsFire", "GainAsLightning", "GainAsChaos", "GainAsPhysical"]
+    relations:
+      SCALES_WITH: ["gain .* as extra", "added as extra"]
+
+  TriggerMeta:
+    category: trigger
+    ast_patterns: ["Trigger", "MetaEnergy"]
+    relations:
+      TRIGGERS: ["trigger ", "cast on ", "cast when ", "meta skill", "energy gained"]
+      SCALES_WITH: ["triggered spell", "triggered attack", "meta skill", "energy generation"]
+
+  Crit:
+    category: offense
+    ast_patterns: ["CritChance", "CritMultiplier", "Crit"]
+    relations:
+      TRIGGERS: ["on critical", "when you deal a critical", "cast on critical"]
+      SCALES_WITH: ["critical hit chance", "critical damage bonus", "critical strike"]
+
+  Presence:
+    category: mechanic
+    ast_patterns: ["Presence", "Nearby"]
+    relations:
+      SCALES_WITH: ["in your presence", "presence area", "allies in your presence", "enemies in your presence"]
+
+  AoEClear:
+    category: comfort
+    ast_patterns: ["AreaOfEffect", "ChainCount", "Pierce", "Fork", "Splash"]
+    relations:
+      SCALES_WITH: ["area of effect", "chains? \\+?\\d+", "explode", "proliferat", "additional projectiles", "splash"]
+
+  MovementSpeed:
+    category: comfort
+    ast_patterns: ["MovementSpeed", "EffectiveMovementSpeedMod"]
+    relations:
+      SCALES_WITH: ["movement speed", "move speed", "action speed", "movement penalty"]
+
+  # --- ALL Defensive Layers (Comfort Score Defense Axis) ---
+  Armour:
+    category: defense
+    ast_patterns: ["Armour", "PhysicalDamageReduction"]
+    relations:
+      DEFENDS_WITH: ["armour", "physical damage reduction", "break.*armour"]
+
+  Evasion:
+    category: defense
+    ast_patterns: ["Evasion", "EvadeChance"]
+    relations:
+      DEFENDS_WITH: ["evasion rating", "chance to evade", "acrobatics", "ghost dance"]
+
+  Deflection:
+    category: defense
+    ast_patterns: ["Deflect", "Deflection"]
+    relations:
+      DEFENDS_WITH: ["deflect", "deflection"]
+
+  EnergyShield:
+    category: defense
+    ast_patterns: ["EnergyShield", "EnergyShieldRecharge"]
+    relations:
+      DEFENDS_WITH: ["energy shield", "recharge rate", "recharge delay", "eternal youth", "chaos inoculation"]
+
+  Block:
+    category: defense
+    ast_patterns: ["BlockChance", "SpellBlockChance"]
+    relations:
+      DEFENDS_WITH: ["block chance", "chance to block", "when you block", "on block", "maximum block"]
+
+  WardAndGuard:
+    category: defense
+    ast_patterns: ["Ward", "Guard"]
+    relations:
+      DEFENDS_WITH: ["runic ward", "ward", "guard skill", "sorcery ward", "arcane shield"]
+
+  Resistances:
+    category: defense
+    ast_patterns: ["FireResist", "ColdResist", "LightningResist", "ElementalResist", "ResistMax"]
+    relations:
+      DEFENDS_WITH: ["to maximum .* resistance", "all elemental resistances", "fire resistance", "cold resistance", "lightning resistance"]
+
+  ChaosResistance:
+    category: defense
+    ast_patterns: ["ChaosResist", "ChaosInoculation"]
+    relations:
+      DEFENDS_WITH: ["chaos resistance", "immune to chaos", "chaos damage does not bypass"]
+
+  DamageTakenAs:
+    category: defense
+    ast_patterns: ["TakenAs", "MindOverMatter", "DamageTakenFromMana"]
+    relations:
+      CONVERTS_TO: ["damage from hits is taken as", "taken from mana before life", "taken from energy shield", "taken as (?:fire|cold|lightning|chaos|physical)"]
+
+  LifeSustain:
+    category: defense
+    ast_patterns: ["LifeRegen", "LifeLeech", "LifeRecoup", "LifeOnHit", "LifeOnKill"]
+    relations:
+      DEFENDS_WITH: ["life regeneration", "leeched as life", "recouped as life", "life on kill", "life on hit", "life recovery"]
+
+  ManaSustain:
+    category: sustain
+    ast_patterns: ["ManaRegen", "ManaLeech", "ManaRecoup", "ManaOnKill", "ManaCost"]
+    relations:
+      DEFENDS_WITH: ["mana regeneration", "leeched as mana", "recouped as mana", "mana on kill", "reduced mana cost", "mana cost efficiency"]
+
+  StunAndAilmentMitigation:
+    category: defense
+    ast_patterns: ["StunThreshold", "AilmentThreshold", "AvoidFreeze", "AvoidShock", "AvoidIgnite", "AvoidStun"]
+    relations:
+      DEFENDS_WITH: ["stun threshold", "ailment threshold", "cannot be frozen", "cannot be stunned", "freeze threshold", "avoid elemental ailments", "unaffected by"]

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
-import time
 from pathlib import Path
 
 import typer
@@ -83,60 +81,84 @@ def sync(
     console.print(table)
 
 
+@app.command("index-qdrant")
+def index_qdrant(
+    recreate: bool = typer.Option(
+        False, "--recreate", help="Drop & recreate the Qdrant collection from scratch."
+    ),
+    template: str = typer.Option("structured", "--template", help="Document template: structured | raw"),
+    batch_size: int | None = typer.Option(None, "--batch-size", help="Override embedding batch size."),
+) -> None:
+    """Incrementally embed eligible PoE2 entities into Qdrant via llama-server."""
+    from poe2_workbench.search.qdrant_index import index_sqlite_to_qdrant
+
+    stats = index_sqlite_to_qdrant(
+        template=template,
+        recreate=recreate,
+        batch_size=batch_size,
+    )
+    table = Table(title=f"Qdrant Indexing ({stats.collection})")
+    table.add_column("Metric", style="bold")
+    table.add_column("Value")
+    table.add_row("Total eligible", str(stats.total_eligible))
+    table.add_row("Embedded now", str(stats.embedded_now))
+    table.add_row("Skipped (cached)", str(stats.skipped_cached))
+    table.add_row("Deleted stale", str(stats.deleted_stale))
+    table.add_row("Vector dim", str(stats.vector_dim))
+    table.add_row("Elapsed / Speed", f"{stats.elapsed_seconds:.2f}s ({stats.docs_per_second:.1f} docs/s)")
+    table.add_row("WSL2 RAM used", f"{stats.wsl_ram_used_pct:.1f}%")
+    console.print(table)
+    for w in stats.warnings:
+        console.print(f"[yellow]WARNING: {w}[/yellow]")
+
+
 @app.command()
 def search(
-    query: str = typer.Argument(..., help="FTS5 search query (e.g. 'quarterstaff freeze')."),
+    query: str = typer.Argument(..., help="Search query in RU or EN (e.g. 'заморозка и смена оружия')."),
+    mode: str = typer.Option("hybrid", "--mode", "-m", help="Search mode: hybrid | semantic | exact"),
     entity_type: str | None = typer.Option(
         None,
         "--type",
         "-t",
         help="Filter by entity_type (unique, active_skill, support_gem, keystone, notable, ...).",
     ),
+    slot: str | None = typer.Option(None, "--slot", help="Filter by item slot/category."),
     support: str | None = typer.Option(
         None, "--support", "-s", help="Filter by support_status (SUPPORTED, PARTIAL, UNSUPPORTED)."
     ),
     limit: int = typer.Option(10, "--limit", "-n", min=1, max=50),
 ) -> None:
-    """Fast compact FTS5 search over the SQLite game database."""
+    """Fast compact search (hybrid Qdrant+FTS5, semantic, or exact FTS5)."""
+    from poe2_workbench.search.hybrid import HybridSearcher
+
     cfg = get_settings()
     if not cfg.sqlite_path.is_file():
         console.print("[red]SQLite database not found. Run `workbench sync` first.[/red]")
         raise typer.Exit(code=1)
 
-    t0 = time.perf_counter()
-    con = sqlite3.connect(str(cfg.sqlite_path))
-    con.row_factory = sqlite3.Row
+    with HybridSearcher(cfg) as searcher:
+        hits, meta = searcher.search(
+            query,
+            mode=mode,
+            entity_types=[entity_type] if entity_type else None,
+            slot=slot,
+            support_filter=support,
+            limit=limit,
+        )
 
-    sql = """
-        SELECT e.id, e.entity_type, e.name, e.slot, e.support_status, e.summary_mods, bm25(entities_fts) AS score
-        FROM entities_fts
-        JOIN entities e ON e.id = entities_fts.entity_id
-        WHERE entities_fts MATCH ?
-    """
-    params: list[object] = [query]
-    if entity_type:
-        sql += " AND e.entity_type = ?"
-        params.append(entity_type)
-    if support:
-        sql += " AND e.support_status = ?"
-        params.append(support.upper())
-    sql += " ORDER BY score LIMIT ?"
-    params.append(limit)
-
-    rows = con.execute(sql, params).fetchall()
-    con.close()
-    ms = (time.perf_counter() - t0) * 1000.0
-
-    table = Table(title=f"FTS5 Search: '{query}' ({len(rows)} hits in {ms:.2f} ms)")
+    table = Table(title=f"Search [{meta['mode']}]: '{query}' ({len(hits)} hits in {meta['elapsed_ms']} ms)")
     table.add_column("ID", style="dim")
     table.add_column("Type")
     table.add_column("Name", style="bold")
     table.add_column("Support")
+    table.add_column("Src")
     table.add_column("Top Mods")
-    for r in rows:
-        preview = " | ".join(str(r["summary_mods"]).splitlines()[:2])[:110]
-        table.add_row(r["id"], r["entity_type"], r["name"], r["support_status"], preview)
+    for h in hits:
+        preview = " | ".join(h.top_mods[:2])[:100]
+        table.add_row(h.id, h.entity_type, h.name, h.support_status, "+".join(h.sources), preview)
     console.print(table)
+    if meta.get("warning"):
+        console.print(f"[yellow]{meta['warning']}[/yellow]")
 
 
 @app.command()
@@ -172,3 +194,54 @@ def diff(
         console.print(f"[green]Diff written to {out}[/green]")
     else:
         console.print(md)
+
+
+@app.command("graph")
+def graph_cmd(
+    concepts: list[str] = typer.Argument(
+        ..., help="1 or more mechanic concepts (e.g. Freeze PowerCharge Quarterstaff)."
+    ),
+    limit: int = typer.Option(12, "--limit", "-n", min=1, max=40),
+) -> None:
+    """Query the first-principles Mechanics Interaction Graph for synergies & bridge entities."""
+    from poe2_workbench.graphs.mechanics_graph import MechanicsGraph
+
+    cfg = get_settings()
+    mg = MechanicsGraph(cfg.sqlite_path)
+    res = mg.find_synergy_chains(concepts, include_unsupported=True, limit=limit)
+    if "error" in res:
+        console.print(f"[red]{res['error']}[/red]")
+        console.print("Available concepts:", ", ".join(res.get("available_concepts", [])))
+        raise typer.Exit(code=1)
+
+    table = Table(
+        title=f"Mechanics Graph Synergies: {' + '.join(res['concepts'])} (bridges={res['bridge_entities_count']})"
+    )
+    table.add_column("ID", style="dim")
+    table.add_column("Type")
+    table.add_column("Name", style="bold")
+    table.add_column("Support")
+    table.add_column("Relations")
+    for b in res["bridge_entities"]:
+        rels = ", ".join(f"{k}:{'/'.join(v)}" for k, v in b["relations"].items())
+        table.add_row(b["id"], b["type"], b["name"], b["support"], rels)
+    console.print(table)
+
+
+@app.command("patch-notes")
+def patch_notes_cmd(
+    source: str = typer.Argument(..., help="Patch notes URL or local Markdown/text file path."),
+    version: str = typer.Option(..., "--version", "-v", help="Patch version label (e.g. 0.2.0)."),
+    title: str | None = typer.Option(None, "--title", help="Optional patch notes title."),
+) -> None:
+    """Ingest official PoE2 patch notes, cross-reference SQLite entities, and flag stale ledger notes."""
+    from poe2_workbench.etl.patch_notes import ingest_patch_notes
+
+    cfg = get_settings()
+    res = ingest_patch_notes(source=source, version=version, db_path=cfg.sqlite_path, title=title)
+    console.print(
+        f"[green]Ingested Patch {res.version}[/green] (id={res.patch_note_id}): "
+        f"{res.bullets_parsed} bullets, {res.entity_mentions} mentions across "
+        f"{res.unique_entities_affected} unique entities, "
+        f"{len(res.stale_ledger_ids)} ledger entries flagged stale."
+    )

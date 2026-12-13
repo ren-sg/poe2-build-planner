@@ -26,6 +26,7 @@ dev = [
 
 [project.scripts]
 workbench = "poe2_workbench.cli:app"
+poe2-mechanics-mcp = "poe2_workbench.mcp.mechanics_server:main"
 
 [build-system]
 requires = ["hatchling"]

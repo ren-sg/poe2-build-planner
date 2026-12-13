@@ -155,6 +155,29 @@ CREATE TABLE IF NOT EXISTS user_feedback (
     note TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS patch_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version TEXT NOT NULL,
+    source_url TEXT,
+    title TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    raw_text TEXT NOT NULL,
+    matched_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS patch_note_mentions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    patch_note_id INTEGER NOT NULL REFERENCES patch_notes(id) ON DELETE CASCADE,
+    section TEXT NOT NULL,
+    bullet_text TEXT NOT NULL,
+    entity_id TEXT,
+    entity_name TEXT,
+    status TEXT NOT NULL DEFAULT 'PENDING_IN_POB2'
+);
+
+CREATE INDEX IF NOT EXISTS idx_patch_mentions_entity ON patch_note_mentions(entity_id);
+CREATE INDEX IF NOT EXISTS idx_patch_mentions_patch ON patch_note_mentions(patch_note_id);
 """
 
 

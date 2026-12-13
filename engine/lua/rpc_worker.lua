@@ -420,6 +420,16 @@ local function makeGemInstance(spec)
 	}
 end
 
+-- Case-insensitive lookup for PoB2 Runes / Soul Cores / Talismans
+local runesByLowerName = {}
+if data.itemMods and data.itemMods.Runes then
+	for rname, _ in pairs(data.itemMods.Runes) do
+		if type(rname) == "string" then
+			runesByLowerName[rname:lower()] = rname
+		end
+	end
+end
+
 local function buildRawItemText(op)
 	if op.raw_text then
 		return tostring(op.raw_text), op.rarity
@@ -451,7 +461,94 @@ local function buildRawItemText(op)
 		end
 		return table.concat(lines, "\n"), rarity
 	end
-	error("equip_item requires raw_text, unique_name, or base_name")
+	error("equip_item/equip_jewel requires raw_text, unique_name, or base_name")
+end
+
+local function applyItemEnhancements(item, op)
+	local dirty = false
+	if op.variant ~= nil then
+		item.variant = tonumber(op.variant)
+		dirty = true
+	end
+	if op.quality ~= nil then
+		item.quality = tonumber(op.quality)
+		dirty = true
+	end
+	if op.corrupted ~= nil then
+		item.corrupted = op.corrupted and true or false
+		dirty = true
+	end
+	if op.anoint and tostring(op.anoint) ~= "" then
+		local txt = tostring(op.anoint)
+		if not txt:match("^Allocates ") then
+			txt = "Allocates " .. txt
+		end
+		item.enchantModLines = item.enchantModLines or {}
+		table.insert(item.enchantModLines, { line = txt, enchant = true })
+		dirty = true
+	end
+	if type(op.enchants) == "table" and #op.enchants > 0 then
+		item.enchantModLines = item.enchantModLines or {}
+		for _, enc in ipairs(op.enchants) do
+			table.insert(item.enchantModLines, { line = tostring(enc), enchant = true })
+		end
+		dirty = true
+	end
+	local extraRawRuneLines = {}
+	if op.sockets ~= nil or (type(op.runes) == "table" and #op.runes > 0) then
+		local reqSockets = math.max(tonumber(op.sockets) or 0, type(op.runes) == "table" and #op.runes or 0)
+		if reqSockets > 0 then
+			item.itemSocketCount = reqSockets
+			item.runes = item.runes or {}
+			for i = 1, reqSockets do
+				local r = type(op.runes) == "table" and op.runes[i] or nil
+				if r and tostring(r) ~= "" then
+					local canon = runesByLowerName[tostring(r):lower()]
+					if canon then
+						item.runes[i] = canon
+					else
+						item.runes[i] = "None"
+						extraRawRuneLines[#extraRawRuneLines + 1] = tostring(r)
+					end
+				else
+					item.runes[i] = item.runes[i] or "None"
+				end
+			end
+			if item.UpdateRunes then
+				item:UpdateRunes()
+			end
+			for _, rawRune in ipairs(extraRawRuneLines) do
+				item.runeModLines = item.runeModLines or {}
+				table.insert(item.runeModLines, { line = rawRune, rune = true, enchant = true })
+			end
+			dirty = true
+		end
+	end
+	if dirty then
+		item:BuildAndParseRaw()
+		-- If raw custom rune lines were provided (not in data.itemMods.Runes), re-attach after BuildAndParseRaw if cleared
+		if #extraRawRuneLines > 0 and (#(item.runeModLines or {}) == 0) then
+			for _, rawRune in ipairs(extraRawRuneLines) do
+				local modList, extra = modLib.parseMod(rawRune)
+				table.insert(item.runeModLines, { line = rawRune, modList = modList or {}, extra = extra, rune = true, enchant = true })
+			end
+			item:BuildAndParseRaw()
+		end
+	end
+	return item
+end
+
+local function getAllocatedJewelSockets()
+	local ids = {}
+	if build.spec and build.spec.allocNodes then
+		for nid, nd in pairs(build.spec.allocNodes) do
+			if type(nid) == "number" and type(nd) == "table" and nd.type == "Socket" then
+				ids[#ids + 1] = nid
+			end
+		end
+	end
+	table.sort(ids)
+	return ids
 end
 
 local function applyPatchOps(ops)
@@ -487,6 +584,9 @@ local function applyPatchOps(ops)
 			treeChanged = true
 
 		elseif kind == "allocate_nodes" then
+			local attrCycle = type(op.attribute_cycle) == "table" and op.attribute_cycle or nil
+			local attrOverrides = type(op.attribute_overrides) == "table" and op.attribute_overrides or nil
+			local cycleIdx = 0
 			for _, ref in ipairs(op.nodes or {}) do
 				local nid = resolveNodeId(ref)
 				if nid then
@@ -494,6 +594,22 @@ local function applyPatchOps(ops)
 					node.alloc = true
 					build.spec.allocNodes[nid] = node
 					treeChanged = true
+					if node.isAttribute and build.spec.GetAttributeIndexForNodeId and build.spec.SwitchAttributeNode then
+						local chosenAttr = nil
+						if attrOverrides then
+							chosenAttr = attrOverrides[tostring(nid)] or attrOverrides[nid]
+						end
+						if not chosenAttr and attrCycle and #attrCycle > 0 then
+							cycleIdx = cycleIdx + 1
+							chosenAttr = attrCycle[((cycleIdx - 1) % #attrCycle) + 1]
+						end
+						if chosenAttr then
+							local attrIdx = build.spec:GetAttributeIndexForNodeId(nid, tostring(chosenAttr))
+							if attrIdx then
+								build.spec:SwitchAttributeNode(nid, attrIdx)
+							end
+						end
+					end
 				end
 			end
 
@@ -528,8 +644,18 @@ local function applyPatchOps(ops)
 				mainActiveSkillCalcs = tonumber(op.main_active_skill) or 1,
 				gemList = gemList,
 			}
-			if op.count then
+			if op.set1 ~= nil then
+				group.set1 = op.set1 and true or false
+			end
+			if op.set2 ~= nil then
+				group.set2 = op.set2 and true or false
+			end
+			if op.count and gemList[1] then
 				gemList[1].count = tonumber(op.count)
+			end
+			if op.skill_part and gemList[1] then
+				gemList[1].skillPart = tonumber(op.skill_part)
+				gemList[1].skillPartCalcs = tonumber(op.skill_part)
 			end
 			build.skillsTab:ProcessSocketGroup(group)
 			if kind == "set_main_skill" then
@@ -552,6 +678,7 @@ local function applyPatchOps(ops)
 		elseif kind == "equip_item" then
 			local raw, rarity = buildRawItemText(op)
 			local item = new("Item"):Item(raw, rarity, true)
+			applyItemEnhancements(item, op)
 			build.itemsTab:AddItem(item, true)
 			local slotName = op.slot or item:GetPrimarySlot()
 			if slotName and build.itemsTab.slots[slotName] then
@@ -564,6 +691,49 @@ local function applyPatchOps(ops)
 						break
 					end
 				end
+			end
+			itemsChanged = true
+
+		elseif kind == "equip_jewel" then
+			if treeChanged then
+				build.spec:BuildAllDependsAndPaths()
+				treeChanged = false
+			end
+			if build.itemsTab.UpdateSockets then
+				build.itemsTab:UpdateSockets()
+			end
+			local targetNodeId = nil
+			if op.node_id ~= nil then
+				targetNodeId = resolveNodeId(op.node_id)
+			else
+				local allocSockets = getAllocatedJewelSockets()
+				if op.socket_index then
+					targetNodeId = allocSockets[tonumber(op.socket_index)]
+				else
+					-- Auto-pick first empty allocated jewel socket
+					for _, sid in ipairs(allocSockets) do
+						local sock = build.itemsTab.sockets and build.itemsTab.sockets[sid]
+						if sock and (not sock.selItemId or sock.selItemId == 0) then
+							targetNodeId = sid
+							break
+						end
+					end
+					targetNodeId = targetNodeId or allocSockets[1]
+				end
+			end
+			if not targetNodeId or not build.itemsTab.sockets or not build.itemsTab.sockets[targetNodeId] then
+				error("No allocated jewel socket available for equip_jewel (allocate a Jewel Socket node first)")
+			end
+			local raw, rarity = buildRawItemText(op)
+			local item = new("Item"):Item(raw, rarity, true)
+			applyItemEnhancements(item, op)
+			build.itemsTab:AddItem(item, true)
+			build.itemsTab.sockets[targetNodeId]:SetSelItemId(item.id)
+			if build.spec and build.spec.jewels then
+				build.spec.jewels[targetNodeId] = item.id
+			end
+			if build.itemsTab.UpdateSockets then
+				build.itemsTab:UpdateSockets()
 			end
 			itemsChanged = true
 
@@ -1044,6 +1214,361 @@ function handlers.sweep_candidates(params)
 	return {
 		baseline = baseScorecard,
 		results = results,
+	}
+end
+
+function handlers.validate_skills(params)
+	params = params or {}
+	if params.base_xml then
+		loadBuildFromXML(tostring(params.base_xml), "Session")
+	end
+	recalculate()
+
+	local issues = {}
+	local groupsChecked = 0
+	local calcsEnv = build.calcsTab and build.calcsTab.calcsEnv
+	local disabledByGroup = {}
+	if calcsEnv and calcsEnv.player and calcsEnv.player.activeSkillList then
+		for _, aSkill in ipairs(calcsEnv.player.activeSkillList) do
+			if aSkill.socketGroup and aSkill.skillFlags and aSkill.skillFlags.disable then
+				disabledByGroup[aSkill.socketGroup] = aSkill.disableReason or "Disabled by PoB2 calc engine"
+			end
+		end
+	end
+
+	local function getWeaponType(slotName)
+		local sl = build.itemsTab and build.itemsTab.slots and build.itemsTab.slots[slotName]
+		local it = sl and sl.selItemId and sl.selItemId > 0 and build.itemsTab.items[sl.selItemId]
+		if not it then return nil end
+		if it.weaponData1 and it.weaponData1.type then return it.weaponData1.type end
+		if it.base and it.base.type then return it.base.type end
+		return nil
+	end
+	local w1Type = getWeaponType("Weapon 1")
+	local w2Type = getWeaponType("Weapon 2")
+	local w1SwapType = getWeaponType("Weapon 1 Swap")
+	local w2SwapType = getWeaponType("Weapon 2 Swap")
+
+	for idx, sg in ipairs((build.skillsTab and build.skillsTab.socketGroupList) or {}) do
+		if sg.enabled ~= false and sg.gemList and #sg.gemList > 0 then
+			groupsChecked = groupsChecked + 1
+			local grpLabel = (sg.label and sg.label ~= "") and sg.label or ("Group #" .. tostring(idx))
+
+			for _, gem in ipairs(sg.gemList) do
+				if gem.enabled ~= false then
+					if not gem.grantedEffect and not gem.gemData then
+						issues[#issues + 1] = {
+							severity = "error",
+							type = "unknown_gem",
+							group_index = idx,
+							group_label = grpLabel,
+							gem = tostring(gem.nameSpec or ""),
+							reason = "Gem not resolved in PoB2 Gems database",
+						}
+					end
+				end
+			end
+
+			local activeList = sg.displaySkillList or {}
+			if #activeList == 0 then
+				issues[#issues + 1] = {
+					severity = "error",
+					type = "no_active_skill",
+					group_index = idx,
+					group_label = grpLabel,
+					reason = "Socket group has gems but no resolved active skill",
+				}
+			else
+				local primaryActive = activeList[sg.mainActiveSkill or 1] or activeList[1]
+				local age = primaryActive and primaryActive.activeEffect and primaryActive.activeEffect.grantedEffect
+				local activeName = (age and age.name) or grpLabel
+
+				-- Check PoB2 engine disable reason (e.g. wrong weapon)
+				if disabledByGroup[sg] then
+					issues[#issues + 1] = {
+						severity = "error",
+						type = "skill_disabled",
+						group_index = idx,
+						active_skill = activeName,
+						reason = tostring(disabledByGroup[sg]),
+					}
+				end
+
+				-- Explicit weaponTypes check against active Weapon Set(s)
+				if age and type(age.weaponTypes) == "table" and next(age.weaponTypes) ~= nil then
+					local useSet1 = (sg.set1 ~= false)
+					local useSet2 = (sg.set2 == true)
+					local candidateTypes = {}
+					if useSet1 then
+						if w1Type then candidateTypes[#candidateTypes + 1] = w1Type end
+						if w2Type then candidateTypes[#candidateTypes + 1] = w2Type end
+					end
+					if useSet2 then
+						if w1SwapType then candidateTypes[#candidateTypes + 1] = w1SwapType end
+						if w2SwapType then candidateTypes[#candidateTypes + 1] = w2SwapType end
+					end
+					local matched = false
+					for _, wt in ipairs(candidateTypes) do
+						if age.weaponTypes[wt] then
+							matched = true
+							break
+						end
+					end
+					if not matched and not disabledByGroup[sg] then
+						local allowed = {}
+						for k, v in pairs(age.weaponTypes) do
+							if v then allowed[#allowed + 1] = tostring(k) end
+						end
+						table.sort(allowed)
+						issues[#issues + 1] = {
+							severity = "error",
+							type = "weapon_mismatch",
+							group_index = idx,
+							active_skill = activeName,
+							equipped_weapons = candidateTypes,
+							allowed_weapon_types = allowed,
+							reason = "Equipped weapon type does not match active skill weaponTypes",
+						}
+					end
+				end
+
+				-- Check every enabled support gem via PoB2 calcLib.canGrantedEffectSupportActiveSkill
+				for _, gem in ipairs(sg.gemList) do
+					local gEff = gem.grantedEffect or (gem.gemData and gem.gemData.grantedEffect)
+					if gem.enabled ~= false and gEff and gEff.support then
+						local supported = false
+						for _, aSkill in ipairs(activeList) do
+							local okS, canSupp = pcall(calcLib.canGrantedEffectSupportActiveSkill, gEff, aSkill)
+							if okS and canSupp then
+								supported = true
+								break
+							end
+						end
+						if not supported then
+							issues[#issues + 1] = {
+								severity = "error",
+								type = "incompatible_support",
+								group_index = idx,
+								active_skill = activeName,
+								support = gEff.name or tostring(gem.nameSpec or ""),
+								reason = "Support gem cannot support active skill (tag/SkillType mismatch in PoB2 calcLib)",
+							}
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return {
+		valid = (#issues == 0),
+		groups_checked = groupsChecked,
+		issue_count = #issues,
+		issues = issues,
+		equipped_weapons = {
+			weapon_1 = w1Type,
+			weapon_2 = w2Type,
+			weapon_1_swap = w1SwapType,
+			weapon_2_swap = w2SwapType,
+		},
+	}
+end
+
+function handlers.extract_build_patterns(params)
+	params = params or {}
+	if params.base_xml then
+		loadBuildFromXML(tostring(params.base_xml), "PatternExtract")
+		recalculate()
+	end
+	local sc = extractScorecard()
+
+	-- 1. Skills & Buff/Debuff/Trigger Kit Detection
+	local skills = {}
+	local kits = { curses = {}, marks = {}, persistent_buffs = {}, meta_triggers = {}, active_combat = {} }
+	for idx, sg in ipairs((build.skillsTab and build.skillsTab.socketGroupList) or {}) do
+		if sg.enabled ~= false and sg.gemList and #sg.gemList > 0 then
+			local actives = {}
+			local supports = {}
+			local isCurse, isMark, isPersistent, isMeta = false, false, false, false
+			for _, g in ipairs(sg.gemList) do
+				if g.enabled ~= false then
+					local ge = g.grantedEffect or (g.gemData and g.gemData.grantedEffect)
+					local gname = (ge and ge.name) or tostring(g.nameSpec or "")
+					if ge and ge.support then
+						supports[#supports + 1] = gname
+					else
+						actives[#actives + 1] = gname
+						local st = ge and ge.skillTypes
+						local low = gname:lower()
+						if (st and st[SkillType.Curse]) or low:find("curse") or low:find("frostbite") or low:find("conductivity") or low:find("flammability") or low:find("despair") or low:find("hypothermia") or low:find("vulnerability") then
+							isCurse = true
+						end
+						if (st and st[SkillType.Mark]) or low:find("mark") then
+							isMark = true
+						end
+						if (st and (st[SkillType.Persistent] or st[SkillType.Aura] or st[SkillType.Buff])) then
+							isPersistent = true
+						end
+						if low:find("cast on ") or low:find("cast when ") or low:find("blasphemy") then
+							isMeta = true
+						end
+					end
+				end
+			end
+			local primary = actives[1] or sg.label or ("Group#" .. tostring(idx))
+			if isCurse then kits.curses[#kits.curses + 1] = primary end
+			if isMark then kits.marks[#kits.marks + 1] = primary end
+			if isMeta then kits.meta_triggers[#kits.meta_triggers + 1] = primary end
+			if isPersistent and not isMeta then kits.persistent_buffs[#kits.persistent_buffs + 1] = primary end
+			if not isPersistent and not isMeta then kits.active_combat[#kits.active_combat + 1] = primary end
+
+			skills[#skills + 1] = {
+				index = idx,
+				active = primary,
+				actives = actives,
+				supports = supports,
+				set1 = sg.set1 ~= false,
+				set2 = sg.set2 == true,
+				include_in_full_dps = sg.includeInFullDPS == true,
+				count = (sg.gemList[1] and sg.gemList[1].count) or 1,
+				skill_part = (sg.gemList[1] and sg.gemList[1].skillPart) or nil,
+			}
+		end
+	end
+
+	-- 2. Equipped Items (compact projection with runes, anoint, quality, explicit mods)
+	local slotOrder = {
+		"Weapon 1", "Weapon 2", "Weapon 1 Swap", "Weapon 2 Swap",
+		"Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt",
+		"Flask 1", "Flask 2", "Charm 1", "Charm 2", "Charm 3",
+	}
+	local items = {}
+	local uniques = {}
+	local function summarizeItem(slotLabel, item)
+		local runes = {}
+		for i = 1, (item.itemSocketCount or 0) do
+			if item.runes and item.runes[i] and item.runes[i] ~= "None" then
+				runes[#runes + 1] = item.runes[i]
+			end
+		end
+		local runeMods = {}
+		for _, ml in ipairs(item.runeModLines or {}) do
+			if ml.line then runeMods[#runeMods + 1] = ml.line end
+		end
+		local anoint = nil
+		local enchants = {}
+		for _, ml in ipairs(item.enchantModLines or {}) do
+			if ml.line then
+				local alloc = ml.line:match("^Allocates%s+(.+)$")
+				if alloc then
+					anoint = alloc
+				else
+					enchants[#enchants + 1] = ml.line
+				end
+			end
+		end
+		local explicits = {}
+		for _, ml in ipairs(item.explicitModLines or {}) do
+			if ml.line then explicits[#explicits + 1] = ml.line end
+		end
+		local implicits = {}
+		for _, ml in ipairs(item.implicitModLines or {}) do
+			if ml.line then implicits[#implicits + 1] = ml.line end
+		end
+		local rarity = tostring(item.rarity or "NORMAL")
+		if rarity == "UNIQUE" or rarity == "RELIC" then
+			uniques[#uniques + 1] = { slot = slotLabel, name = item.title or item.name or "" }
+		end
+		return {
+			slot = slotLabel,
+			rarity = rarity,
+			name = item.title or item.name or "",
+			base = item.baseName or "",
+			quality = item.quality or 0,
+			sockets = item.itemSocketCount or 0,
+			runes = runes,
+			rune_mods = runeMods,
+			anoint = anoint,
+			enchants = enchants,
+			corrupted = item.corrupted == true,
+			implicits = implicits,
+			explicit_mod_count = #explicits,
+			explicit_mods = explicits,
+		}
+	end
+
+	for _, slotName in ipairs(slotOrder) do
+		local sl = build.itemsTab and build.itemsTab.slots and build.itemsTab.slots[slotName]
+		local it = sl and sl.selItemId and sl.selItemId > 0 and build.itemsTab.items[sl.selItemId]
+		if it then
+			items[#items + 1] = summarizeItem(slotName, it)
+		end
+	end
+
+	-- 3. Socketed Passive Tree Jewels
+	local jewels = {}
+	for _, sid in ipairs(getAllocatedJewelSockets()) do
+		local sock = build.itemsTab and build.itemsTab.sockets and build.itemsTab.sockets[sid]
+		local jit = sock and sock.selItemId and sock.selItemId > 0 and build.itemsTab.items[sock.selItemId]
+		if jit then
+			local jsum = summarizeItem("Jewel:" .. tostring(sid), jit)
+			jsum.node_id = sid
+			jewels[#jewels + 1] = jsum
+		end
+	end
+
+	-- 4. Passive Tree Keystones, Ascendancy Notables & Notable Summary
+	local keystones = {}
+	local ascNodes = {}
+	local notables = {}
+	local allocIds = {}
+	if build.spec and build.spec.allocNodes then
+		for nid, nd in pairs(build.spec.allocNodes) do
+			if type(nid) == "number" and type(nd) == "table" and nd.type ~= "ClassStart" and nd.type ~= "AscendClassStart" then
+				allocIds[#allocIds + 1] = nid
+				if nd.type == "Keystone" then
+					keystones[#keystones + 1] = nd.dn
+				elseif nd.ascendancyName and nd.ascendancyName ~= "" then
+					if nd.type == "Notable" then
+						ascNodes[#ascNodes + 1] = nd.dn
+					end
+				elseif nd.type == "Notable" then
+					notables[#notables + 1] = nd.dn
+				end
+			end
+		end
+	end
+	table.sort(keystones)
+	table.sort(ascNodes)
+	table.sort(notables)
+	table.sort(allocIds)
+
+	return {
+		character = sc.character,
+		scorecard_brief = {
+			full_dps = sc.offence.full_dps,
+			combined_dps = sc.offence.combined_dps,
+			life = sc.defence.life,
+			es = sc.defence.energy_shield,
+			ehp = sc.defence.total_ehp,
+			phys_max_hit = sc.defence.phys_max_hit,
+			resists = { sc.defence.fire_res, sc.defence.cold_res, sc.defence.lightning_res, sc.defence.chaos_res },
+			spirit = sc.resources.spirit,
+			spirit_unreserved = sc.resources.spirit_unreserved,
+			move_speed_mod = sc.resources.move_speed_mod,
+		},
+		config = sc.config,
+		skills = skills,
+		detected_kits = kits,
+		uniques = uniques,
+		items = items,
+		jewels = jewels,
+		jewel_sockets_allocated = #getAllocatedJewelSockets(),
+		keystones = keystones,
+		ascendancy_notables = ascNodes,
+		notable_count = #notables,
+		notables = notables,
+		allocated_node_ids = allocIds,
 	}
 end
 

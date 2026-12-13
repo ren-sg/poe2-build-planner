@@ -1,14 +1,13 @@
 # PoE2 First-Principles Research Workbench — Agent Rules
 
-## 1. First-Principles Mandate
-- NEVER copy, scrape, or imitate meta builds or build templates from `poe.ninja`.
-- `poe.ninja` is allowed ONLY as an optional read-only price source in Phase 5+ for Budget vs Endgame cost tagging.
-- Every build must originate from verified game mechanics, graph synergies, and isolated PoB2 engine probes.
+## 1. First-Principles Mandate (with Optional Calibration)
+- Every build MUST be synthesized from first principles using verified PoE2 game mechanics, graph synergies, and isolated headless PoB2 probes — NEVER copy a meta build 1-to-1.
+- `poe.ninja` is allowed ONLY optionally during initial tuning/calibration (when genuinely helpful to calibrate realistic DPS/defense targets or inspect mechanical patterns via `extract_patterns`) and as an optional read-only economy/price reference. Distill any verified insight into compact `research_ledger(category="poeninja_insight")` notes rather than keeping raw builds.
 
 ## 2. Token-Budget Discipline
 - NEVER read raw files inside `vendor/PathOfBuilding-PoE2/src/Data/`, `vendor/PathOfBuilding-PoE2/src/TreeData/`, or full PoB2 XML exports directly into LLM context.
-- Always query structured data via `poe2-mechanics-mcp` (compact projection by default, strict `limit`) and simulate via `pob2-engine-mcp` (stateful `session_id`, delta-only responses, batch `sweep_candidates`).
-- Persist verified findings and formulas in `research_ledger` so future sessions do not re-investigate solved mechanics.
+- Always query structured data via `poe2-mechanics-mcp` (compact projection, strict `limit`) and simulate via `pob2-engine-mcp` (stateful `session_id`, delta-only responses, batch `sweep_candidates`, compact `extract_patterns`).
+- Persist verified mechanics, gear/buff patterns, and calibration insights in SQLite `research_ledger` (concise summaries `<= 900 chars`) so future sessions never re-investigate solved mechanics or bloat context.
 
 ## 3. Red-Mod Honesty Protocol
 - Always inspect `ModParser` support status (`SUPPORTED` / `PARTIAL` / `UNSUPPORTED_EXPLICIT` / `UNSUPPORTED_UNPARSED`) before trusting PoB2 calculated numbers.
@@ -17,14 +16,15 @@
 
 ## 4. Upstream Immutability
 - NEVER edit files inside `vendor/PathOfBuilding-PoE2/` or `vendor/NeverSink-Filter-for-PoE2/`.
-- All Lua bridges, ETL scripts, and item filter customizations must live outside `vendor/` (`engine/lua/`, `filters/`) as external shims/overlays so `git pull --ff-only` stays clean.
+- All Lua bridges, ETL scripts, hypothesis modules, and item filter overlays live outside `vendor/` so `git pull --ff-only` stays clean.
 
-## 5. PoE2 Math & Mechanics Guardrails
+## 5. PoE2 Math, Skill Tags & Realistic Gear Guardrails
 - Damage conversion in PoE2 scales ONLY with modifiers to the final damage type (unlike PoE1).
-- Always validate hard build invariants: Resistance caps, EHP / Phys & Ele / Chaos Max Hits, Attribute requirements, and Spirit reservation budget (including meta/trigger gems and Weapon Set passive point splits).
+- ALWAYS run `build_session(action="validate_skills")` before finalizing any build to guarantee zero dead supports or weapon-type mismatches (including Weapon Set I/II).
+- NEVER fabricate mirror-tier 6×T1 max-roll rare items! Always pass `build_session(action="audit_gear", stage=...)` with achievable trade/craft compromises (incomplete slots, mixed tiers, mid-tier rolls from SQLite `suggest_affix`), plus stage-appropriate Quality, Runes/Soul Cores, Amulet Anoints, Jewels, Flasks, and Charms.
+- Always validate hard invariants: Resistance caps, EHP / Phys & Ele / Chaos Max Hits, Attribute requirements, Spirit reservation budget, and all 17 Quest Rewards.
 
-## 6. Playstyle Comfort, Defensive Balance & Progression Standard
-- Build synthesis priority MUST optimize the balanced triad: **Defense × DPS × Comfort** — never build glass-cannon "PoB warriors" and never build clunky 6+ button chores.
-- Evaluate builds by the 6-axis **Comfort Score (0–100)**: 1–4 active skills, AoE/clear feel, mobility/clear speed, Spirit/Mana/ES/Life sustain ergonomics, **Defensive Ergonomics & Layers** (Elemental/Chaos resists & max res, Armour/Evasion/Deflection/ES/Block/Guard/Ward/MoM/Damage-Taken-As, Stun & Ailment mitigation, reliable always-on vs conditional layers), and low clunk.
-- Respect saved `comfort_feedback` preferences from the user.
-- Present builds as a **3-stage Progression Curve** (`Budget → Comfort Breakpoint → Optimal Endgame`) with concrete examples of gear, 1–4 skill setups, defensive layers, Spirit aura budgets, and matching NeverSink filter rules.
+## 6. Playstyle Comfort, Defensive Balance & Toggleable Hypotheses
+- Optimize the configurable triad **Defense × DPS × Comfort** — never build glass-cannon "PoB warriors" or clunky 6+ button chores (keep 1–4 active buttons; passive Spirit buffs excluded).
+- Respect saved `comfort_feedback` and `hypothesis_flags` (`hypothesis_lab`) so experimental advisors (`tree_alternatives`, `unique_experiments`, `gear_realism_guard`, `poeninja_calibration`, `weapon_swap_combos`) can be toggled cleanly ON/OFF.
+- Present builds as a **3-stage Progression Curve** (`Budget → Comfort Breakpoint → Optimal Endgame`) including alternative defense/comfort tree nodes, unique item experiments (budget, optimal, and defense/comfort utility uniques), buff/debuff kits, and matching NeverSink filter rules.

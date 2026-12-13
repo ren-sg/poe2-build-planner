@@ -12,6 +12,7 @@ from typing import Any
 
 from poe2_workbench.config import Settings, get_settings
 from poe2_workbench.engine.comfort import evaluate_build_comfort_and_invariants
+from poe2_workbench.engine.gear_realism import audit_build_gear_realism
 from poe2_workbench.engine.importers import (
     decode_pob2_share_code as decode_pob2_share_code,
 )
@@ -197,6 +198,34 @@ class BuildSessionManager:
             },
         )
 
+    def validate_skills(self, session_id: str) -> dict[str, Any]:
+        """Validate every enabled skill group's support tags & weapon compatibility via native PoB2 calcLib."""
+        sess = self.get(session_id)
+        return self.pool.call("validate_skills", {"base_xml": sess.xml})
+
+    def extract_patterns(
+        self,
+        session_id: str,
+        *,
+        include_allocated_ids: bool = False,
+    ) -> dict[str, Any]:
+        """Extract a compact (<600 token) structural summary of skills, kits, items, runes, anoint, jewels, and tree."""
+        sess = self.get(session_id)
+        raw = self.pool.call("extract_build_patterns", {"base_xml": sess.xml})
+        if not include_allocated_ids and isinstance(raw, dict):
+            raw.pop("allocated_node_ids", None)
+        return raw
+
+    def audit_gear(self, session_id: str, stage: str = "comfort") -> dict[str, Any]:
+        """Audit equipped rare gear, jewels, runes, anoints, flasks, and charms for stage-appropriate realism."""
+        sess = self.get(session_id)
+        patterns = self.pool.call("extract_build_patterns", {"base_xml": sess.xml})
+        return audit_build_gear_realism(
+            patterns,
+            stage=stage,
+            db_path=self.settings.sqlite_path,
+        )
+
     def patch(
         self,
         session_id: str,
@@ -290,6 +319,8 @@ class BuildSessionManager:
         triad_weights: dict[str, float] | None = None,
         comfort_weights: dict[str, float] | None = None,
         target_full_dps: float | None = None,
+        include_audits: bool = False,
+        stage: str = "comfort",
     ) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
         for sid in session_ids:
@@ -304,49 +335,58 @@ class BuildSessionManager:
             )
             ch = sc["character"]
             cfg_meta = sc.get("config") or {}
-            rows.append(
-                {
-                    "session_id": sid,
-                    "name": sess.name,
-                    "level": ch.get("level"),
-                    "class": ch["class_name"],
-                    "ascendancy": ch["ascendancy_name"],
-                    "passive_points": f"{ch.get('allocated_nodes', 0)}/{ch.get('max_passive_points', 123)}",
-                    "active_buttons": ch.get("active_buttons", ch.get("skill_groups", 0)),
-                    "passive_spirit_groups": ch.get("passive_spirit_groups", 0),
-                    "main_skill": ch["main_skill"],
-                    "config_summary": {
-                        "enemy_is_boss": cfg_meta.get("enemy_is_boss"),
-                        "enemy_level": cfg_meta.get("enemy_level"),
-                        "quest_rewards": f"{cfg_meta.get('quest_rewards_configured', 0)}/{cfg_meta.get('quest_rewards_total', 17)}",
-                        "active_combat_options": cfg_meta.get("active_options") or {},
-                    },
-                    "full_dps": sc["offence"]["full_dps"],
-                    "combined_dps": sc["offence"]["combined_dps"],
-                    "total_ehp": sc["defence"]["total_ehp"],
-                    "phys_max_hit": sc["defence"]["phys_max_hit"],
-                    "ele_max_hit": min(
-                        sc["defence"]["fire_max_hit"],
-                        sc["defence"]["cold_max_hit"],
-                        sc["defence"]["lightning_max_hit"],
-                    ),
-                    "chaos_max_hit": sc["defence"]["chaos_max_hit"],
-                    "ele_min_res": min(
-                        sc["defence"]["fire_res"],
-                        sc["defence"]["cold_res"],
-                        sc["defence"]["lightning_res"],
-                    ),
-                    "chaos_res": sc["defence"]["chaos_res"],
-                    "spirit_unreserved": sc["resources"]["spirit_unreserved"],
-                    "overall_triad_score": comfort["overall_triad_score"],
-                    "triad_breakdown": comfort["triad_breakdown"],
-                    "triad_weights_used": comfort["triad_weights_used"],
-                    "comfort_score": comfort["comfort_score"],
-                    "defense_layers": comfort["active_defense_layers"],
-                    "invariants": comfort["invariants"],
-                    "axes": comfort["axes"],
+            row: dict[str, Any] = {
+                "session_id": sid,
+                "name": sess.name,
+                "level": ch.get("level"),
+                "class": ch["class_name"],
+                "ascendancy": ch["ascendancy_name"],
+                "passive_points": f"{ch.get('allocated_nodes', 0)}/{ch.get('max_passive_points', 123)}",
+                "active_buttons": ch.get("active_buttons", ch.get("skill_groups", 0)),
+                "passive_spirit_groups": ch.get("passive_spirit_groups", 0),
+                "main_skill": ch["main_skill"],
+                "config_summary": {
+                    "enemy_is_boss": cfg_meta.get("enemy_is_boss"),
+                    "enemy_level": cfg_meta.get("enemy_level"),
+                    "quest_rewards": f"{cfg_meta.get('quest_rewards_configured', 0)}/{cfg_meta.get('quest_rewards_total', 17)}",
+                    "active_combat_options": cfg_meta.get("active_options") or {},
+                },
+                "full_dps": sc["offence"]["full_dps"],
+                "combined_dps": sc["offence"]["combined_dps"],
+                "total_ehp": sc["defence"]["total_ehp"],
+                "phys_max_hit": sc["defence"]["phys_max_hit"],
+                "ele_max_hit": min(
+                    sc["defence"]["fire_max_hit"],
+                    sc["defence"]["cold_max_hit"],
+                    sc["defence"]["lightning_max_hit"],
+                ),
+                "chaos_max_hit": sc["defence"]["chaos_max_hit"],
+                "ele_min_res": min(
+                    sc["defence"]["fire_res"],
+                    sc["defence"]["cold_res"],
+                    sc["defence"]["lightning_res"],
+                ),
+                "chaos_res": sc["defence"]["chaos_res"],
+                "spirit_unreserved": sc["resources"]["spirit_unreserved"],
+                "overall_triad_score": comfort["overall_triad_score"],
+                "triad_breakdown": comfort["triad_breakdown"],
+                "triad_weights_used": comfort["triad_weights_used"],
+                "comfort_score": comfort["comfort_score"],
+                "defense_layers": comfort["active_defense_layers"],
+                "invariants": comfort["invariants"],
+                "axes": comfort["axes"],
+            }
+            if include_audits:
+                sk_val = self.validate_skills(sid)
+                gr_val = self.audit_gear(sid, stage=stage)
+                row["audits"] = {
+                    "skills_valid": sk_val.get("valid", False),
+                    "skill_issues_count": sk_val.get("issue_count", 0),
+                    "gear_realism_score": gr_val.get("realism_score"),
+                    "gear_status": gr_val.get("overall_status"),
+                    "gear_violations": gr_val.get("violation_count", 0),
                 }
-            )
+            rows.append(row)
         rows.sort(key=lambda r: r["overall_triad_score"], reverse=True)
         boss_modes = {
             r["config_summary"]["enemy_is_boss"]

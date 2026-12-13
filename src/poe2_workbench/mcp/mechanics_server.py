@@ -13,6 +13,7 @@ from fastmcp import FastMCP
 from poe2_workbench.config import Settings, get_settings
 from poe2_workbench.db.schema import connect_db, ensure_schema
 from poe2_workbench.doctor import _read_meminfo_gib
+from poe2_workbench.engine.gear_realism import suggest_realistic_affix_roll
 from poe2_workbench.etl.diff import diff_sqlite_snapshots
 from poe2_workbench.etl.patch_notes import get_patch_note_alerts, ingest_patch_notes
 from poe2_workbench.filters import (
@@ -26,6 +27,11 @@ from poe2_workbench.filters import (
 )
 from poe2_workbench.graphs.mechanics_graph import MechanicsGraph
 from poe2_workbench.graphs.tree_graph import PassiveTreeGraph
+from poe2_workbench.hypotheses import (
+    HypothesisRegistry,
+    find_alternative_nodes,
+    find_unique_candidates,
+)
 from poe2_workbench.search.hybrid import HybridSearcher
 
 mcp = FastMCP(
@@ -365,6 +371,7 @@ def patch_diff(
 def research_ledger(
     action: str = "list",
     topic: str | None = None,
+    category: str | None = None,
     query: str | None = None,
     tags: list[str] | None = None,
     entity_ids: list[str] | None = None,
@@ -377,31 +384,42 @@ def research_ledger(
     note: str | None = None,
     limit: int = 15,
 ) -> dict[str, Any]:
-    """Persistent verified mechanics ledger + user Comfort Score feedback loop (Defense × DPS × Comfort)."""
+    """Persistent compact mechanics & tuning ledger + user Comfort Score feedback loop (Defense × DPS × Comfort).
+
+    Categories: `mechanic`, `gear_pattern`, `buff_debuff_kit`, `defense_pattern`, `poeninja_insight`, `comfort_feedback`.
+    """
     cfg = _cfg()
     con = connect_db(cfg.sqlite_path)
     ensure_schema(con)
     now = datetime.now(timezone.utc).isoformat()
+    max_summary_chars = 900
 
     if action == "save":
         if not topic or not verdict or not summary:
             con.close()
             return {"error": "Provide `topic`, `verdict`, and `summary` for action='save'"}
+        cat = (category or "mechanic").strip().lower()
+        compact_summary = summary.strip()
+        truncated = False
+        if len(compact_summary) > max_summary_chars:
+            compact_summary = compact_summary[: max_summary_chars - 3].rstrip() + "..."
+            truncated = True
         meta_row = con.execute("SELECT value FROM meta WHERE key = 'pob2_commit'").fetchone()
         commit = meta_row["value"] if meta_row else "unknown"
         with con:
             cur = con.execute(
                 """
                 INSERT INTO research_ledger
-                    (topic, tags_json, entity_ids_json, verdict, summary, details_json, pob2_commit, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (topic, category, tags_json, entity_ids_json, verdict, summary, details_json, pob2_commit, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     topic,
+                    cat,
                     json.dumps(tags or [], ensure_ascii=False),
                     json.dumps(entity_ids or [], ensure_ascii=False),
                     verdict,
-                    summary,
+                    compact_summary,
                     json.dumps(details or {}, ensure_ascii=False),
                     commit,
                     now,
@@ -410,21 +428,37 @@ def research_ledger(
             )
             rid = int(cur.lastrowid)
         con.close()
-        return {"saved_id": rid, "topic": topic, "verdict": verdict, "pob2_commit": commit}
+        out_save: dict[str, Any] = {
+            "saved_id": rid,
+            "topic": topic,
+            "category": cat,
+            "verdict": verdict,
+            "pob2_commit": commit,
+        }
+        if truncated:
+            out_save["warning"] = f"Summary truncated to {max_summary_chars} chars to preserve token budget."
+        return out_save
 
     if action in {"list", "search"}:
-        sql = "SELECT id, topic, tags_json, entity_ids_json, verdict, summary, pob2_commit, is_stale, updated_at FROM research_ledger"
+        sql = "SELECT id, topic, category, tags_json, entity_ids_json, verdict, summary, pob2_commit, is_stale, updated_at FROM research_ledger"
+        clauses: list[str] = []
         params: list[Any] = []
+        if category:
+            clauses.append("LOWER(category) = LOWER(?)")
+            params.append(category.strip())
         if query:
-            sql += " WHERE topic LIKE ? OR summary LIKE ? OR tags_json LIKE ?"
+            clauses.append("(topic LIKE ? OR summary LIKE ? OR tags_json LIKE ?)")
             like = f"%{query}%"
             params.extend([like, like, like])
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY id DESC LIMIT ?"
         params.append(limit)
         rows = [
             {
                 "id": r["id"],
                 "topic": r["topic"],
+                "category": r["category"],
                 "tags": json.loads(r["tags_json"] or "[]"),
                 "entity_ids": json.loads(r["entity_ids_json"] or "[]"),
                 "verdict": r["verdict"],
@@ -616,8 +650,116 @@ def filter_manager(
 
 
 @mcp.tool()
+def hypothesis_lab(
+    action: str = "list_modules",
+    module_name: str | None = None,
+    enabled: bool | None = None,
+    description: str | None = None,
+    allocated_node_ids: list[int] | None = None,
+    goals: list[str] | None = None,
+    max_travel_points: int = 5,
+    include_anoints: bool = True,
+    focus: str = "defense",
+    slot: str | None = None,
+    keywords: list[str] | None = None,
+    include_unsupported: bool = True,
+    include_generated: bool = False,
+    query: str | None = None,
+    stage: str = "comfort",
+    is_jewel: bool = False,
+    force: bool = False,
+    limit: int = 12,
+) -> dict[str, Any]:
+    """Isolated, toggleable Hypothesis Lab for testing experimental PoE2 build directions.
+
+    Actions:
+    - `list_modules`: show all toggleable hypothesis modules and their ON/OFF states.
+    - `toggle_module`: enable or disable `module_name` (`tree_alternatives`, `unique_experiments`, `gear_realism_guard`, `poeninja_calibration`, `weapon_swap_combos`, or custom).
+    - `tree_alternatives`: recommend nearby (1-5 travel pts) or anointable alternative passive nodes for defense/comfort/sustain.
+    - `unique_candidates`: discover budget, optimal, and defense/comfort-boosting off-meta uniques (with red-mod status).
+    - `suggest_affix`: return concrete realistic SQLite-backed affix mod rolls for a given stat query and stage (`budget|comfort|endgame`).
+    """
+    cfg = _cfg()
+    reg = HypothesisRegistry(cfg.sqlite_path)
+    clamped = max(1, min(limit, 25))
+
+    if action == "list_modules":
+        return {"modules": reg.list_modules()}
+
+    if action == "toggle_module":
+        if not module_name or enabled is None:
+            return {"error": "Provide `module_name` and boolean `enabled` for action='toggle_module'"}
+        return reg.set_enabled(module_name.strip(), bool(enabled), description=description)
+
+    if action == "tree_alternatives":
+        if not force and not reg.is_enabled("tree_alternatives"):
+            return {
+                "disabled": True,
+                "module": "tree_alternatives",
+                "hint": "Enable via hypothesis_lab(action='toggle_module', module_name='tree_alternatives', enabled=True) or pass force=True.",
+            }
+        return find_alternative_nodes(
+            cfg.sqlite_path,
+            allocated_node_ids=allocated_node_ids,
+            goals=goals,
+            max_travel_points=max_travel_points,
+            include_anoints=include_anoints,
+            limit=clamped,
+            tree=_get_tree_graph(),
+        )
+
+    if action == "unique_candidates":
+        if not force and not reg.is_enabled("unique_experiments"):
+            return {
+                "disabled": True,
+                "module": "unique_experiments",
+                "hint": "Enable via hypothesis_lab(action='toggle_module', module_name='unique_experiments', enabled=True) or pass force=True.",
+            }
+        return find_unique_candidates(
+            cfg.sqlite_path,
+            focus=focus,
+            slot=slot,
+            keywords=keywords,
+            include_unsupported=include_unsupported,
+            include_generated=include_generated,
+            limit=clamped,
+        )
+
+    if action == "suggest_affix":
+        if not force and not reg.is_enabled("gear_realism_guard"):
+            return {
+                "disabled": True,
+                "module": "gear_realism_guard",
+                "hint": "Enable via hypothesis_lab(action='toggle_module', module_name='gear_realism_guard', enabled=True) or pass force=True.",
+            }
+        if not query:
+            return {"error": "Provide `query` (e.g. 'maximum Life', 'increased Physical Damage', 'Cold Resistance')"}
+        return {
+            "query": query,
+            "stage": stage,
+            "slot": slot,
+            "is_jewel": is_jewel,
+            "suggestions": suggest_realistic_affix_roll(
+                query=query,
+                stage=stage,
+                slot=slot,
+                is_jewel=is_jewel,
+                limit=clamped,
+                db_path=cfg.sqlite_path,
+            ),
+        }
+
+    return {
+        "error": (
+            f"Unknown action {action!r}. Use list_modules, toggle_module, tree_alternatives, "
+            "unique_candidates, or suggest_affix."
+        )
+    }
+
+
+@mcp.tool()
 def workbench_status() -> dict[str, Any]:
-    """Compact telemetry: PoB2 version, entity counts, WSL2 RAM, and stale research notes."""
+    """Compact telemetry: PoB2 version, entity counts, WSL2 RAM, stale research notes, and active Hypothesis Lab modules."""
     cfg = _cfg()
     con = connect_db(cfg.sqlite_path)
     ensure_schema(con)
@@ -626,6 +768,10 @@ def workbench_status() -> dict[str, Any]:
     pending_pn = con.execute(
         "SELECT COUNT(*) FROM patch_note_mentions WHERE status = 'PENDING_IN_POB2'"
     ).fetchone()[0]
+    enabled_mods = [
+        str(r["module_name"])
+        for r in con.execute("SELECT module_name FROM hypothesis_flags WHERE enabled = 1 ORDER BY module_name")
+    ]
     con.close()
     tot, avail, pct = _read_meminfo_gib()
     return {
@@ -635,6 +781,7 @@ def workbench_status() -> dict[str, Any]:
         "embed_eligible_count": int(meta.get("embed_eligible_count", 0)),
         "stale_research_notes": stale_count,
         "pending_patch_note_alerts": pending_pn,
+        "enabled_hypothesis_modules": enabled_mods,
         "wsl2_ram_used_pct": round(pct, 1),
         "wsl2_ram_avail_gib": round(avail, 2),
     }

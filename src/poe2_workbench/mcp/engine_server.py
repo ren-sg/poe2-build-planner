@@ -91,8 +91,10 @@ def build_session(
     only_shown: bool = True,
     only_non_default: bool = False,
     sections: list[str] | None = None,
+    stage: str = "comfort",
+    include_allocated_ids: bool = False,
 ) -> dict[str, Any]:
-    """Manage stateful PoB2 build sessions: create, load, clone, get_config, list_quest_rewards, export (timestamped builds/ dir), list, or close."""
+    """Manage stateful PoB2 build sessions: create, load, clone, get_config, list_quest_rewards, validate_skills, extract_patterns, audit_gear, export, list, or close."""
     mgr = _get_manager()
     if action == "create":
         sess = mgr.create(
@@ -122,6 +124,18 @@ def build_session(
             only_non_default=only_non_default,
             sections=sections,
         )
+    if action == "validate_skills":
+        if not session_id:
+            return {"error": "Provide `session_id` to validate skill tags and weapon compatibility"}
+        return mgr.validate_skills(session_id)
+    if action == "extract_patterns":
+        if not session_id:
+            return {"error": "Provide `session_id` to extract compact build patterns"}
+        return mgr.extract_patterns(session_id, include_allocated_ids=include_allocated_ids)
+    if action == "audit_gear":
+        if not session_id:
+            return {"error": "Provide `session_id` to audit rare gear realism"}
+        return mgr.audit_gear(session_id, stage=stage)
     if action == "clone":
         if not session_id:
             return {"error": "Provide `session_id` to clone"}
@@ -157,8 +171,8 @@ def build_session(
         return {"closed": mgr.close_session(session_id), "session_id": session_id}
     return {
         "error": (
-            f"Unknown action {action!r}. Use create, load, clone, get_config, "
-            "list_quest_rewards, export, list, or close."
+            f"Unknown action {action!r}. Use create, load, clone, get_config, list_quest_rewards, "
+            "validate_skills, extract_patterns, audit_gear, export, list, or close."
         )
     }
 
@@ -201,13 +215,17 @@ def compare_builds(
     triad_weights: dict[str, float] | None = None,
     comfort_weights: dict[str, float] | None = None,
     target_full_dps: float | None = None,
+    include_audits: bool = False,
+    stage: str = "comfort",
 ) -> dict[str, Any]:
-    """Compare build sessions using configurable Defense × DPS × Comfort triad weights and Full DPS calibration."""
+    """Compare build sessions using configurable Defense × DPS × Comfort triad weights, Full DPS calibration, and optional skill/gear audits."""
     return _get_manager().compare(
         session_ids,
         triad_weights=triad_weights,
         comfort_weights=comfort_weights,
         target_full_dps=target_full_dps,
+        include_audits=include_audits,
+        stage=stage,
     )
 
 

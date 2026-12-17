@@ -106,6 +106,7 @@ def test_hypothesis_registry_toggle_isolation(tmp_path: Path) -> None:
     mods = {m["module"]: m["enabled"] for m in reg.list_modules()}
     assert mods["tree_alternatives"] is True
     assert mods["unique_experiments"] is True
+    assert mods["weapon_swap_combos"] is False
 
     # Toggle OFF and verify persistence
     res_off = reg.set_enabled("unique_experiments", False)
@@ -184,3 +185,28 @@ def test_tree_alternatives_and_unique_experiments() -> None:
     assert all(c["slot"] != "generated" for c in u_def["candidates"])
     # Ensure JSON serializability
     json.dumps(u_def)
+
+
+def test_comfort_scorer_penalizes_weapon_swap_by_default(tmp_path: Path) -> None:
+    from poe2_workbench.engine.comfort import evaluate_build_comfort_and_invariants
+
+    db_path = tmp_path / "comfort_swap.db"
+    con = connect_db(db_path)
+    ensure_schema(con)
+    con.close()
+
+    base_sc = {
+        "character": {"active_buttons": 3, "unspent_passive_points": 2, "uses_weapon_swap": False},
+        "offence": {"full_dps": 500_000, "speed": 2.0},
+        "defence": {"fire_res": 75, "cold_res": 75, "lightning_res": 75, "chaos_res": 20, "phys_max_hit": 5000, "fire_max_hit": 15000, "cold_max_hit": 15000, "lightning_max_hit": 15000, "evasion": 3000, "energy_shield": 1500},
+        "resources": {"spirit_unreserved": 20, "mana_cost": 15, "mana_regen": 40, "move_speed_mod": 1.3},
+    }
+    swap_sc = {**base_sc, "character": {**base_sc["character"], "uses_weapon_swap": True}}
+
+    r_clean = evaluate_build_comfort_and_invariants(base_sc, db_path=db_path)
+    r_swap = evaluate_build_comfort_and_invariants(swap_sc, db_path=db_path)
+
+    assert r_clean["invariants"]["no_weapon_swap"] is True
+    assert r_swap["invariants"]["no_weapon_swap"] is False
+    assert r_swap["axes"]["clunk_penalty"] < r_clean["axes"]["clunk_penalty"]
+    assert r_swap["comfort_score"] < r_clean["comfort_score"]

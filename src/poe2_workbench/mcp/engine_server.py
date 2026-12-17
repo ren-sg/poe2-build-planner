@@ -1,4 +1,4 @@
-"""pob2-engine-mcp: Headless PathOfBuilding-PoE2 LuaJIT simulation & sweep MCP server."""
+"""pob2-engine-mcp: Headless PathOfBuilding-PoE2 LuaJIT simulation, sweep, and State Machine MCP server."""
 
 from __future__ import annotations
 
@@ -7,28 +7,29 @@ from typing import Any
 
 from fastmcp import FastMCP
 
-from poe2_workbench.config import Settings, get_settings
-from poe2_workbench.engine.sessions import BuildSessionManager, compute_scorecard_delta
-from poe2_workbench.engine.worker_pool import PoB2WorkerPool
+from poe2_workbench.engine.sessions import BuildSessionManager
+from poe2_workbench.mcp.engine_service import EngineService
 
 mcp = FastMCP(
     "pob2-engine-mcp",
     instructions=(
         "Headless PathOfBuilding-PoE2 calculation engine. "
         "Use `probe_mechanic` for isolated first-principles tests, stateful `build_session` + "
-        "`build_patch` (delta-only) for edits, and `sweep_candidates` for parallel batch ranking."
+        "`build_patch` (delta-only) for edits, `sweep_candidates` for parallel batch ranking, "
+        "and `synthesize_build` to run the backtracking BuildStateMachine."
     ),
 )
 
+_service = EngineService()
 _runtime: dict[str, Any] = {"manager": None}
 
 
 def _get_manager() -> BuildSessionManager:
-    if _runtime["manager"] is None:
-        cfg: Settings = get_settings()
-        pool = PoB2WorkerPool(settings=cfg)
-        _runtime["manager"] = BuildSessionManager(pool=pool, settings=cfg)
-    return _runtime["manager"]
+    if _runtime["manager"] is not None:
+        return _runtime["manager"]
+    mgr = _service.get_manager()
+    _runtime["manager"] = mgr
+    return mgr
 
 
 @mcp.tool()
@@ -37,41 +38,8 @@ def probe_mechanic(
     cases: list[dict[str, Any]],
     inspect_stats: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Run an isolated first-principles lab test on a clean character in headless PoB2.
-
-    Returns compact baseline scorecard + delta-only diff for each case (plus optional CalcBreakdown).
-    """
-    mgr = _get_manager()
-    raw = mgr.pool.call(
-        "probe_mechanic",
-        {
-            "setup_ops": setup_ops,
-            "cases": cases,
-            "inspect_stats": inspect_stats or [],
-        },
-    )
-    base_sc = raw["baseline"]["scorecard"]
-    compact_cases = []
-    for c in raw.get("cases") or []:
-        entry: dict[str, Any] = {
-            "label": c["label"],
-            "delta_vs_baseline": compute_scorecard_delta(base_sc, c["scorecard"]),
-            "combined_dps": c["scorecard"]["offence"]["combined_dps"],
-            "total_ehp": c["scorecard"]["defence"]["total_ehp"],
-            "spirit_unreserved": c["scorecard"]["resources"]["spirit_unreserved"],
-            "unparsed_mod_count": c["scorecard"]["unparsed_mod_count"],
-        }
-        if c.get("breakdowns"):
-            entry["breakdowns"] = c["breakdowns"]
-        compact_cases.append(entry)
-
-    out: dict[str, Any] = {
-        "baseline": base_sc,
-        "cases": compact_cases,
-    }
-    if raw["baseline"].get("breakdowns"):
-        out["baseline_breakdowns"] = raw["baseline"]["breakdowns"]
-    return out
+    """Run an isolated first-principles lab test on a clean character in headless PoB2."""
+    return _service.probe_mechanic(setup_ops=setup_ops, cases=cases, inspect_stats=inspect_stats)
 
 
 @mcp.tool()
@@ -95,86 +63,13 @@ def build_session(
     include_allocated_ids: bool = False,
 ) -> dict[str, Any]:
     """Manage stateful PoB2 build sessions: create, load, clone, get_config, list_quest_rewards, validate_skills, extract_patterns, audit_gear, export, list, or close."""
-    mgr = _get_manager()
-    if action == "create":
-        sess = mgr.create(
-            name=name,
-            level=level,
-            class_name=class_name,
-            ascendancy_name=ascendancy_name,
-            ops=ops,
-            session_id=session_id,
-        )
-        return {"session_id": sess.session_id, "name": sess.name, "scorecard": sess.scorecard}
-    if action == "load":
-        if not xml_or_code:
-            return {
-                "error": "Provide `xml_or_code` (PoB2 XML, share code, or URL like https://poe.ninja/poe2/pob/... or https://pobb.in/...)"
-            }
-        sess = mgr.load(xml_or_code=xml_or_code, name=name, session_id=session_id)
-        return {"session_id": sess.session_id, "name": sess.name, "scorecard": sess.scorecard}
-    if action == "list_quest_rewards":
-        return mgr.pool.call("list_quest_rewards", {})
-    if action == "get_config":
-        if not session_id:
-            return {"error": "Provide `session_id` to inspect Configuration Tab options"}
-        return mgr.get_config(
-            session_id,
-            only_shown=only_shown,
-            only_non_default=only_non_default,
-            sections=sections,
-        )
-    if action == "validate_skills":
-        if not session_id:
-            return {"error": "Provide `session_id` to validate skill tags and weapon compatibility"}
-        return mgr.validate_skills(session_id)
-    if action == "extract_patterns":
-        if not session_id:
-            return {"error": "Provide `session_id` to extract compact build patterns"}
-        return mgr.extract_patterns(session_id, include_allocated_ids=include_allocated_ids)
-    if action == "audit_gear":
-        if not session_id:
-            return {"error": "Provide `session_id` to audit rare gear realism"}
-        return mgr.audit_gear(session_id, stage=stage)
-    if action == "clone":
-        if not session_id:
-            return {"error": "Provide `session_id` to clone"}
-        cloned = mgr.clone(session_id, new_name=name if name != "WorkbenchBuild" else None)
-        return {"session_id": cloned.session_id, "name": cloned.name}
-    if action == "export":
-        if not session_id:
-            return {"error": "Provide `session_id` to export"}
-        return mgr.export(
-            session_id,
-            to_windows_pob2=to_windows_pob2,
-            filename=filename,
-            include_share_code=include_share_code,
-            save_local_xml=save_local_xml,
-        )
-    if action == "list":
-        return {
-            "sessions": [
-                {
-                    "session_id": s.session_id,
-                    "name": s.name,
-                    "class": s.scorecard["character"]["class_name"],
-                    "main_skill": s.scorecard["character"]["main_skill"],
-                    "combined_dps": s.scorecard["offence"]["combined_dps"],
-                    "total_ehp": s.scorecard["defence"]["total_ehp"],
-                }
-                for s in mgr.sessions.values()
-            ]
-        }
-    if action == "close":
-        if not session_id:
-            return {"error": "Provide `session_id` to close"}
-        return {"closed": mgr.close_session(session_id), "session_id": session_id}
-    return {
-        "error": (
-            f"Unknown action {action!r}. Use create, load, clone, get_config, list_quest_rewards, "
-            "validate_skills, extract_patterns, audit_gear, export, list, or close."
-        )
-    }
+    return _service.build_session(
+        action=action, session_id=session_id, name=name, level=level, class_name=class_name,
+        ascendancy_name=ascendancy_name, ops=ops, xml_or_code=xml_or_code,
+        to_windows_pob2=to_windows_pob2, filename=filename, include_share_code=include_share_code,
+        save_local_xml=save_local_xml, only_shown=only_shown, only_non_default=only_non_default,
+        sections=sections, stage=stage, include_allocated_ids=include_allocated_ids,
+    )
 
 
 @mcp.tool()
@@ -195,17 +90,10 @@ def sweep_candidates(
     metric: str = "offence.full_dps",
     top_k: int = 10,
 ) -> dict[str, Any]:
-    """Evaluate 10-100 supports, uniques, keystones, notables, or custom mods in parallel LuaJIT workers.
-
-    Categories: `support`, `unique`, `node`, `keystone`, `notable`, `custom_mod`, `ops`.
-    """
+    """Evaluate 10-100 supports, uniques, keystones, notables, or custom mods in parallel LuaJIT workers."""
     clamped_k = max(1, min(top_k, 30))
     return _get_manager().sweep(
-        session_id=session_id,
-        category=category,
-        candidates=candidates,
-        metric=metric,
-        top_k=clamped_k,
+        session_id=session_id, category=category, candidates=candidates, metric=metric, top_k=clamped_k
     )
 
 
@@ -218,7 +106,7 @@ def compare_builds(
     include_audits: bool = False,
     stage: str = "comfort",
 ) -> dict[str, Any]:
-    """Compare build sessions using configurable Defense × DPS × Comfort triad weights, Full DPS calibration, and optional skill/gear audits."""
+    """Compare build sessions using configurable Defense × DPS × Comfort triad weights and optional audits."""
     return _get_manager().compare(
         session_ids,
         triad_weights=triad_weights,
@@ -237,9 +125,40 @@ def inspect_breakdown(session_id: str, stat_name: str) -> dict[str, Any]:
     return mgr.pool.call("inspect_breakdown", {"base_xml": sess.xml, "stat_name": stat_name})
 
 
+@mcp.tool()
+def synthesize_build(
+    archetype: str = "invoker_ice_strike",
+    stage: str = "endgame",
+    min_full_dps: float | None = None,
+    target_full_dps: float | None = None,
+    min_ehp: float | None = None,
+    min_phys_max_hit: float | None = None,
+    max_unique_items: int | None = None,
+    triad_weights: dict[str, float] | None = None,
+    poeninja_reference_url: str | None = None,
+    max_iterations: int = 12,
+    export_build: bool = False,
+    to_windows_pob2: bool = False,
+) -> dict[str, Any]:
+    """Run the backtracking BuildStateMachine to synthesize & tune a balanced PoE2 build against weighted DPS/Defense/EHP guardrails."""
+    return _service.synthesize_build(
+        archetype=archetype,
+        stage=stage,
+        min_full_dps=min_full_dps,
+        target_full_dps=target_full_dps,
+        min_ehp=min_ehp,
+        min_phys_max_hit=min_phys_max_hit,
+        max_unique_items=max_unique_items,
+        triad_weights=triad_weights,
+        poeninja_reference_url=poeninja_reference_url,
+        max_iterations=max_iterations,
+        export_build=export_build,
+        to_windows_pob2=to_windows_pob2,
+    )
+
+
 def main() -> None:
     """Run pob2-engine-mcp over stdio."""
-    # Ensure relative paths resolve from project root
     _ = Path.cwd()
     mcp.run()
 

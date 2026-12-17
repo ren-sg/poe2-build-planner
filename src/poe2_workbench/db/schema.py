@@ -1,4 +1,4 @@
-"""SQLite + FTS5 + JSON1 schema for PoE2 Research Workbench."""
+"""SQLite + FTS5 + JSON1 schema and Database manager for PoE2 Research Workbench."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"
 
 DEFAULT_HYPOTHESIS_MODULES: list[tuple[str, int, str]] = [
     (
@@ -18,7 +19,7 @@ DEFAULT_HYPOTHESIS_MODULES: list[tuple[str, int, str]] = [
     (
         "unique_experiments",
         1,
-        "Discover & test budget, optimal, and defense/comfort-boosting off-meta uniques (with red-mod awareness).",
+        "Discover & test budget, optimal, and defense/comfort-boosting off-meta uniques (with red-mod & league awareness).",
     ),
     (
         "gear_realism_guard",
@@ -32,8 +33,8 @@ DEFAULT_HYPOTHESIS_MODULES: list[tuple[str, int, str]] = [
     ),
     (
         "weapon_swap_combos",
-        1,
-        "Explore Weapon Set II curse/mark/exposure/debuff swap combos and cross-weapon skill synergies.",
+        0,
+        "Opt-in only (OFF by default per user comfort preference): explore Weapon Set II swap combos.",
     ),
 ]
 
@@ -55,14 +56,21 @@ DEFAULT_COMFORT_WEIGHTS = {
 DEFAULT_COMFORT_CONSTRAINTS = {
     "priority_triad": ["defense", "dps", "comfort"],
     "triad_weights": DEFAULT_TRIAD_WEIGHTS,
-    "target_full_dps": 1_000_000,
-    "target_phys_max_hit": 6_000,
-    "target_ele_max_hit": 18_000,
+    "min_full_dps": 1_000_000,
+    "target_full_dps": 5_000_000,
+    "target_ehp": 25_000,
+    "target_phys_max_hit": 8_000,
+    "target_ele_max_hit": 25_000,
+    "min_aoe_radius": 1.4,
     "max_active_buttons": 4,
+    "max_unique_items": 3,
     "prefer_auto_clear": True,
     "min_spirit_margin": 0,
     "avoid_flask_piano": True,
+    "avoid_weapon_swap": True,
     "require_ele_res_cap": True,
+    "require_mana_sustain": True,
+    "require_non_negative_life_regen": True,
     "min_chaos_res": 0,
     "require_layered_defense": True,
     "prefer_passive_defense": True,
@@ -93,7 +101,9 @@ CREATE TABLE IF NOT EXISTS entities (
     data_json TEXT NOT NULL DEFAULT '{}',
     content_hash TEXT NOT NULL,
     embed_eligible INTEGER NOT NULL DEFAULT 1,
-    dedup_group TEXT NOT NULL DEFAULT ''
+    dedup_group TEXT NOT NULL DEFAULT '',
+    is_obtainable INTEGER NOT NULL DEFAULT 1,
+    league TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_entities_type ON entities(entity_type);
@@ -224,53 +234,127 @@ CREATE TABLE IF NOT EXISTS patch_note_mentions (
 
 CREATE INDEX IF NOT EXISTS idx_patch_mentions_entity ON patch_note_mentions(entity_id);
 CREATE INDEX IF NOT EXISTS idx_patch_mentions_patch ON patch_note_mentions(patch_note_id);
+
+-- State Machine synthesis run & checkpoint persistence
+CREATE TABLE IF NOT EXISTS synthesis_runs (
+    run_id TEXT PRIMARY KEY,
+    build_name TEXT NOT NULL,
+    archetype TEXT NOT NULL,
+    stage_preset TEXT NOT NULL,
+    status TEXT NOT NULL,
+    final_stage TEXT NOT NULL,
+    iterations INTEGER NOT NULL DEFAULT 0,
+    backtracks INTEGER NOT NULL DEFAULT 0,
+    triad_score REAL NOT NULL DEFAULT 0.0,
+    full_dps REAL NOT NULL DEFAULT 0.0,
+    total_ehp REAL NOT NULL DEFAULT 0.0,
+    phys_max_hit REAL NOT NULL DEFAULT 0.0,
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS synthesis_checkpoints (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES synthesis_runs(run_id) ON DELETE CASCADE,
+    iteration INTEGER NOT NULL,
+    stage TEXT NOT NULL,
+    triad_score REAL NOT NULL DEFAULT 0.0,
+    full_dps REAL NOT NULL DEFAULT 0.0,
+    total_ehp REAL NOT NULL DEFAULT 0.0,
+    passed_hard_gates INTEGER NOT NULL DEFAULT 0,
+    snapshot_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_synth_ckpt_run ON synthesis_checkpoints(run_id);
 """
+
+
+class WorkbenchDatabase:
+    """Managed SQLite connection with WAL mode, migrations, and schema bootstrapping."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._conn: sqlite3.Connection | None = None
+
+    def connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(self.db_path))
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA journal_mode = WAL;")
+        con.execute("PRAGMA synchronous = NORMAL;")
+        con.execute("PRAGMA foreign_keys = ON;")
+        return con
+
+    def ensure_schema(self, con: sqlite3.Connection | None = None) -> None:
+        owns = con is None
+        conn = con or self.connect()
+        try:
+            conn.executescript(DDL)
+
+            rl_cols = {row[1] for row in conn.execute("PRAGMA table_info(research_ledger)").fetchall()}
+            if "category" not in rl_cols:
+                conn.execute("ALTER TABLE research_ledger ADD COLUMN category TEXT NOT NULL DEFAULT 'mechanic'")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_research_ledger_category ON research_ledger(category)")
+
+            ent_cols = {row[1] for row in conn.execute("PRAGMA table_info(entities)").fetchall()}
+            if "is_obtainable" not in ent_cols:
+                conn.execute("ALTER TABLE entities ADD COLUMN is_obtainable INTEGER NOT NULL DEFAULT 1")
+            if "league" not in ent_cols:
+                conn.execute("ALTER TABLE entities ADD COLUMN league TEXT NOT NULL DEFAULT ''")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_entities_obtainable ON entities(is_obtainable)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_entities_league ON entities(league)")
+
+            now = datetime.now(timezone.utc).isoformat()
+            for mod_name, default_enabled, desc in DEFAULT_HYPOTHESIS_MODULES:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO hypothesis_flags (module_name, enabled, description, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (mod_name, default_enabled, desc, now),
+                )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO comfort_profiles (name, weights_json, constraints_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    "default",
+                    json.dumps(DEFAULT_COMFORT_WEIGHTS),
+                    json.dumps(DEFAULT_COMFORT_CONSTRAINTS),
+                    now,
+                ),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                ("schema_version", SCHEMA_VERSION),
+            )
+            conn.commit()
+        finally:
+            if owns:
+                conn.close()
+
+    def __enter__(self) -> sqlite3.Connection:
+        self._conn = self.connect()
+        return self._conn
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._conn is not None:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+            self._conn.close()
+            self._conn = None
 
 
 def connect_db(db_path: Path) -> sqlite3.Connection:
     """Open SQLite connection with WAL mode and Row factory."""
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(db_path))
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode = WAL;")
-    con.execute("PRAGMA synchronous = NORMAL;")
-    con.execute("PRAGMA foreign_keys = ON;")
-    return con
+    return WorkbenchDatabase(db_path).connect()
 
 
 def ensure_schema(con: sqlite3.Connection) -> None:
     """Create all tables, indexes, FTS5 table, migrations, default comfort profile, and hypothesis flags."""
-    con.executescript(DDL)
-
-    # Idempotent migration for existing DBs created under schema_version 1
-    rl_cols = {row[1] for row in con.execute("PRAGMA table_info(research_ledger)").fetchall()}
-    if "category" not in rl_cols:
-        con.execute("ALTER TABLE research_ledger ADD COLUMN category TEXT NOT NULL DEFAULT 'mechanic'")
-    con.execute("CREATE INDEX IF NOT EXISTS idx_research_ledger_category ON research_ledger(category)")
-
-    now = datetime.now(timezone.utc).isoformat()
-    for mod_name, default_enabled, desc in DEFAULT_HYPOTHESIS_MODULES:
-        con.execute(
-            """
-            INSERT OR IGNORE INTO hypothesis_flags (module_name, enabled, description, updated_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            (mod_name, default_enabled, desc, now),
-        )
-    con.execute(
-        """
-        INSERT OR IGNORE INTO comfort_profiles (name, weights_json, constraints_json, updated_at)
-        VALUES (?, ?, ?, ?)
-        """,
-        (
-            "default",
-            json.dumps(DEFAULT_COMFORT_WEIGHTS),
-            json.dumps(DEFAULT_COMFORT_CONSTRAINTS),
-            now,
-        ),
-    )
-    con.execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
-        ("schema_version", SCHEMA_VERSION),
-    )
-    con.commit()
+    WorkbenchDatabase(Path(":memory:")).ensure_schema(con)

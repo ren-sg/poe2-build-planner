@@ -6,7 +6,7 @@ Demonstrates and verifies:
 3. Realistic 3-Stage Progression Curve (Budget -> Comfort Breakpoint -> Optimal Endgame) with:
    - SQLite-verified non-mirror rare affixes (strict <=3P/<=3S, exact PoE2 Jewel roll caps, `audit_gear` = realistic)
    - Quality, Runes/Soul Cores, Amulet Anoint, socketed Jewels, Flasks & Charms
-   - Buff/Debuff kit (Freezing Mark, Elemental Weakness on Weapon Set II, Cold Exposure on Tempest Bell, Herald of Ice)
+   - Buff/Debuff kit (Freezing Mark, Elemental Weakness on Weapon Set I, Cold Exposure on Tempest Bell, Herald of Ice — zero weapon swap!)
    - Full passive tree routing (~105/108, ~110/113, ~116/118) + 8/8 Invoker Ascendancy + all 17 Quest Rewards
 4. Live Unique Mechanics A/B experiments (budget/comfort/defense/offense uniques: Polcirkeln, Ghostwrithe, Atziri's Disdain, Beacon of Azis).
 5. Alternative passive tree nodes (`tree_alternatives`) for defense/anti-stun/sustain pivots.
@@ -342,7 +342,7 @@ def main() -> None:
         )
         s_budget = mgr.create(name="Monk_Invoker_Stage1_Budget", level=85, class_name="Monk", ascendancy_name="Invoker", ops=budget_ops)
 
-        # ---- STAGE 2: COMFORT BREAKPOINT (lvl 90, ~111/113 pts, 4-5 mod T2-T4 rares, 20% Q, Anoint, Weapon Set II Curse) ----
+        # ---- STAGE 2: COMFORT BREAKPOINT (lvl 90, ~111/113 pts, 4-5 mod T2-T4 rares, 20% Q, Anoint, Single Weapon Set I) ----
         comfort_nodes, comfort_sockets = _pick_monk_tree_and_sockets(tg, core_notables[:12], desired_sockets=2, max_points=111)
         comfort_ops: list[dict[str, Any]] = [
             {"op": "set_quest_rewards", "preset": "endgame_balanced", "choices": {"Venom Crypts": "Mana Regeneration"}},
@@ -363,14 +363,6 @@ def main() -> None:
                     "18% increased Attack Speed",
                     "+3.1% to Critical Hit Chance",
                 ],
-            },
-            # Weapon Set II: Chiming Staff for Boss Curse (Elemental Weakness)
-            {
-                "op": "equip_item",
-                "slot": "Weapon 1 Swap",
-                "base_name": "Chiming Staff",
-                "item_name": "Debuff Swap Staff",
-                "mods": ["+3 to Level of all Spell Skills", "18% increased Cast Speed", "+60 to maximum Mana"],
             },
             # High-EV/ES Body Armour -> feeds Invoker 'Lead me through Grace...' for huge Spirit pool!
             {
@@ -495,10 +487,10 @@ def main() -> None:
 
         comfort_ops.extend(
             [
-                {"op": "set_main_skill", "active_skill": "Ice Strike", "supports": ["Rapid Attacks II", "Cold Attunement", "Elemental Armament II", "Close Combat II", "Ice Bite II"], "set1": True, "set2": False, "include_in_full_dps": True},
-                {"op": "add_skill_group", "active_skill": "Tempest Bell", "supports": ["Close Combat II", "Rage II", "Concentrated Area", "Heavy Swing", "Cold Exposure"], "set1": True, "set2": False, "include_in_full_dps": True, "count": 1},
-                {"op": "add_skill_group", "active_skill": "Freezing Mark", "supports": [], "set1": True, "set2": False, "include_in_full_dps": False},
-                {"op": "add_skill_group", "active_skill": "Elemental Weakness", "supports": ["Heightened Curse"], "set1": False, "set2": True, "include_in_full_dps": False},
+                {"op": "set_main_skill", "active_skill": "Ice Strike", "supports": ["Rapid Attacks II", "Cold Attunement", "Elemental Armament II", "Close Combat II", "Ice Bite II"], "include_in_full_dps": True},
+                {"op": "add_skill_group", "active_skill": "Tempest Bell", "supports": ["Close Combat II", "Rage II", "Concentrated Area", "Heavy Swing", "Cold Exposure"], "include_in_full_dps": True, "count": 1},
+                {"op": "add_skill_group", "active_skill": "Freezing Mark", "supports": [], "include_in_full_dps": False},
+                {"op": "add_skill_group", "active_skill": "Elemental Weakness", "supports": ["Heightened Curse"], "include_in_full_dps": False},
                 {"op": "add_skill_group", "active_skill": "Herald of Ice", "supports": ["Magnified Area II", "Cold Attunement"], "include_in_full_dps": False},
                 {"op": "add_skill_group", "active_skill": "Ghost Dance", "supports": [], "include_in_full_dps": False},
                 {"op": "add_skill_group", "active_skill": "Wind Dancer", "supports": [], "include_in_full_dps": False},
@@ -540,13 +532,6 @@ def main() -> None:
                     "+3.6% to Critical Hit Chance",
                     "+4 to Level of all Melee Skills",
                 ],
-            },
-            {
-                "op": "equip_item",
-                "slot": "Weapon 1 Swap",
-                "base_name": "Chiming Staff",
-                "item_name": "Endgame Curse Swap Staff",
-                "mods": ["+4 to Level of all Spell Skills", "22% increased Cast Speed", "+75 to maximum Mana"],
             },
             {
                 "op": "equip_item",
@@ -677,10 +662,10 @@ def main() -> None:
 
         endgame_ops.extend(
             [
-                {"op": "set_main_skill", "active_skill": "Ice Strike", "supports": ["Rapid Attacks II", "Cold Attunement", "Elemental Armament II", "Close Combat II", "Ice Bite II"], "set1": True, "set2": False, "include_in_full_dps": True},
-                {"op": "add_skill_group", "active_skill": "Tempest Bell", "supports": ["Close Combat II", "Rage II", "Concentrated Area", "Heavy Swing", "Cold Exposure"], "set1": True, "set2": False, "include_in_full_dps": True, "count": 2},
-                {"op": "add_skill_group", "active_skill": "Freezing Mark", "supports": [], "set1": True, "set2": False, "include_in_full_dps": False},
-                {"op": "add_skill_group", "active_skill": "Elemental Weakness", "supports": ["Heightened Curse"], "set1": False, "set2": True, "include_in_full_dps": False},
+                {"op": "set_main_skill", "active_skill": "Ice Strike", "supports": ["Rapid Attacks II", "Cold Attunement", "Elemental Armament II", "Close Combat II", "Ice Bite II"], "include_in_full_dps": True},
+                {"op": "add_skill_group", "active_skill": "Tempest Bell", "supports": ["Close Combat II", "Rage II", "Concentrated Area", "Heavy Swing", "Cold Exposure"], "include_in_full_dps": True, "count": 2},
+                {"op": "add_skill_group", "active_skill": "Freezing Mark", "supports": [], "include_in_full_dps": False},
+                {"op": "add_skill_group", "active_skill": "Elemental Weakness", "supports": ["Heightened Curse"], "include_in_full_dps": False},
                 {"op": "add_skill_group", "active_skill": "Herald of Ice", "supports": ["Magnified Area II", "Cold Attunement"], "include_in_full_dps": False},
                 {"op": "add_skill_group", "active_skill": "Ghost Dance", "supports": [], "include_in_full_dps": False},
                 {"op": "add_skill_group", "active_skill": "Wind Dancer", "supports": [], "include_in_full_dps": False},

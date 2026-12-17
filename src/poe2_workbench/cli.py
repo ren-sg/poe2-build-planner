@@ -88,11 +88,18 @@ def index_qdrant(
     ),
     template: str = typer.Option("structured", "--template", help="Document template: structured | raw"),
     batch_size: int | None = typer.Option(None, "--batch-size", help="Override embedding batch size."),
+    all_collections: bool = typer.Option(
+        True,
+        "--all-collections/--entities-only",
+        help="Also bootstrap `poe2_build_states` and seed `poe2_repair_patterns` collections for State Machine backtracking.",
+    ),
 ) -> None:
-    """Incrementally embed eligible PoE2 entities into Qdrant via llama-server."""
-    from poe2_workbench.search.qdrant_index import index_sqlite_to_qdrant
+    """Incrementally embed eligible PoE2 entities & FSM knowledge collections into Qdrant."""
+    from poe2_workbench.search.collections import QdrantKnowledgeStore
+    from poe2_workbench.search.qdrant_index import EntityVectorIndexer
 
-    stats = index_sqlite_to_qdrant(
+    cfg = get_settings()
+    stats = EntityVectorIndexer(cfg).index(
         template=template,
         recreate=recreate,
         batch_size=batch_size,
@@ -110,6 +117,91 @@ def index_qdrant(
     console.print(table)
     for w in stats.warnings:
         console.print(f"[yellow]WARNING: {w}[/yellow]")
+
+    if all_collections:
+        with QdrantKnowledgeStore(cfg) as ks:
+            col_status = ks.ensure_collections(vector_dim=stats.vector_dim or None)
+            seeded = ks.seed_default_repair_patterns()
+            col_stats = ks.collection_stats()
+        console.print(
+            f"[green]FSM Qdrant collections ready:[/green] {col_status} | "
+            f"seeded {seeded} repair patterns | stats={col_stats}"
+        )
+
+
+@app.command("qdrant-stats")
+def qdrant_stats() -> None:
+    """Show all Qdrant collections and point counts."""
+    from poe2_workbench.search.collections import QdrantKnowledgeStore
+
+    cfg = get_settings()
+    with QdrantKnowledgeStore(cfg) as ks:
+        stats = ks.collection_stats()
+    table = Table(title=f"Qdrant Collections ({cfg.qdrant_url})")
+    table.add_column("Collection", style="bold")
+    table.add_column("Points", justify="right")
+    table.add_column("Status")
+    for name, info in sorted(stats.items()):
+        table.add_row(name, str(info["points_count"]), info["status"])
+    console.print(table)
+
+
+@app.command("synthesize")
+def synthesize_cmd(
+    archetype: str = typer.Argument(
+        "invoker_ice_strike",
+        help="Build archetype: invoker_ice_strike | deadeye_lightning_arrow",
+    ),
+    stage: str = typer.Option("endgame", "--stage", "-s", help="Target stage: budget | comfort | endgame"),
+    min_dps: float | None = typer.Option(None, "--min-dps", help="Override hard floor Full DPS (e.g. 1000000)."),
+    target_dps: float | None = typer.Option(None, "--target-dps", help="Override target Full DPS (e.g. 5500000)."),
+    min_ehp: float | None = typer.Option(None, "--min-ehp", help="Override minimum Total EHP."),
+    max_uniques: int | None = typer.Option(None, "--max-uniques", help="Override max equipped unique items."),
+    max_iterations: int = typer.Option(12, "--max-iter", help="Max FSM evaluation/backtrack iterations."),
+    poeninja_url: str | None = typer.Option(None, "--poeninja-url", help="Optional poe.ninja PoB URL to calibrate against."),
+    export: bool = typer.Option(False, "--export", help="Export final build XML + share code into builds/."),
+    report_out: Path | None = typer.Option(None, "--report-out", "-o", help="Optional Markdown report path."),
+) -> None:
+    """Run the backtracking BuildStateMachine to synthesize & tune a balanced PoE2 build."""
+    from poe2_workbench.engine.sessions import BuildSessionManager
+    from poe2_workbench.engine.worker_pool import PoB2WorkerPool
+    from poe2_workbench.search.collections import QdrantKnowledgeStore
+    from poe2_workbench.synthesis import ArchetypeCatalog, BuildStateMachine, BuildTargets
+
+    cfg = get_settings()
+    bp = ArchetypeCatalog.get(archetype)
+    overrides: dict[str, object] = {}
+    if min_dps is not None:
+        overrides["min_full_dps"] = min_dps
+    if target_dps is not None:
+        overrides["target_full_dps"] = target_dps
+    if min_ehp is not None:
+        overrides["min_ehp"] = min_ehp
+    if max_uniques is not None:
+        overrides["max_unique_items"] = max_uniques
+    targets = BuildTargets.for_stage(stage, **overrides)
+
+    pool = PoB2WorkerPool(settings=cfg)
+    mgr = BuildSessionManager(pool=pool, settings=cfg)
+    try:
+        if poeninja_url:
+            bp.benchmark = ArchetypeCatalog.calibrate_from_poeninja(mgr, poeninja_url)
+        with QdrantKnowledgeStore(cfg) as ks:
+            fsm = BuildStateMachine(
+                mgr,
+                db_path=cfg.sqlite_path,
+                knowledge_store=ks,
+                max_iterations=max_iterations,
+            )
+            result = fsm.run(bp, targets=targets, export_build=export)
+    finally:
+        pool.close()
+
+    console.print(result.report_markdown)
+    if report_out:
+        report_out.parent.mkdir(parents=True, exist_ok=True)
+        report_out.write_text(result.report_markdown, encoding="utf-8")
+        console.print(f"[green]Report saved to {report_out}[/green]")
 
 
 @app.command()

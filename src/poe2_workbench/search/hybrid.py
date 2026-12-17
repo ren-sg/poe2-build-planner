@@ -29,9 +29,11 @@ class SearchHit:
     sources: list[str]
     tags: list[str]
     top_mods: list[str]
+    is_obtainable: bool = True
+    league: str = ""
 
     def to_compact_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "type": self.entity_type,
             "name": self.name,
@@ -41,30 +43,15 @@ class SearchHit:
             "sources": self.sources,
             "mods": self.top_mods[:5],
         }
-
-
-def _sanitize_fts_query(query: str) -> str:
-    """Convert arbitrary user text (RU or EN) into a safe FTS5 OR/AND match string."""
-    tokens = re.findall(r"[A-Za-z0-9_]+", query)
-    if not tokens:
-        return ""
-    # Deduplicate preserving order
-    seen: set[str] = set()
-    uniq = []
-    for t in tokens:
-        tl = t.lower()
-        if len(tl) >= 2 and tl not in seen:
-            seen.add(tl)
-            uniq.append(t)
-    if not uniq:
-        return ""
-    # Use OR when > 3 tokens so multi-word natural language queries still recall relevant entities
-    joiner = " OR " if len(uniq) > 3 else " "
-    return joiner.join(f'"{t}"' for t in uniq[:12])
+        if self.entity_type == "unique":
+            out["is_obtainable"] = self.is_obtainable
+            if self.league:
+                out["league"] = self.league
+        return out
 
 
 class HybridSearcher:
-    """Unified token-budgeted search across SQLite FTS5 and Qdrant."""
+    """Unified token-budgeted search across SQLite FTS5 and Qdrant with obtainability/league filtering."""
 
     def __init__(
         self,
@@ -78,6 +65,23 @@ class HybridSearcher:
         self.collection = collection or self.settings.qdrant_collection
         self._qdrant: QdrantClient | None = None
         self._emb: EmbeddingClient | None = None
+
+    @staticmethod
+    def sanitize_fts_query(query: str) -> str:
+        tokens = re.findall(r"[A-Za-z0-9_]+", query)
+        if not tokens:
+            return ""
+        seen: set[str] = set()
+        uniq: list[str] = []
+        for t in tokens:
+            tl = t.lower()
+            if len(tl) >= 2 and tl not in seen:
+                seen.add(tl)
+                uniq.append(t)
+        if not uniq:
+            return ""
+        joiner = " OR " if len(uniq) > 3 else " "
+        return joiner.join(f'"{t}"' for t in uniq[:12])
 
     def _get_qdrant(self) -> QdrantClient:
         if self._qdrant is None:
@@ -110,9 +114,13 @@ class HybridSearcher:
         entity_types: list[str] | None,
         slot: str | None,
         support_filter: str | None,
+        only_obtainable: bool,
+        league: str | None,
+        has_obt_col: bool,
+        has_league_col: bool,
         limit: int,
     ) -> list[str]:
-        fts_q = _sanitize_fts_query(query)
+        fts_q = self.sanitize_fts_query(query)
         if not fts_q:
             return []
         sql = """
@@ -132,11 +140,15 @@ class HybridSearcher:
         if support_filter:
             sql += " AND e.support_status = ?"
             params.append(support_filter.upper())
+        if only_obtainable and has_obt_col:
+            sql += " AND e.is_obtainable = 1"
+        if league and has_league_col:
+            sql += " AND (e.league = '' OR LOWER(e.league) = LOWER(?))"
+            params.append(league.strip())
         sql += " ORDER BY rank_score LIMIT ?"
         params.append(limit)
         try:
-            rows = con.execute(sql, params).fetchall()
-            return [str(r["id"]) for r in rows]
+            return [str(r["id"]) for r in con.execute(sql, params).fetchall()]
         except sqlite3.OperationalError:
             return []
 
@@ -147,6 +159,7 @@ class HybridSearcher:
         slot: str | None,
         support_filter: str | None,
         tags: list[str] | None,
+        only_obtainable: bool,
         limit: int,
     ) -> list[tuple[str, float]]:
         vec = self._get_emb().embed_query(query)
@@ -156,14 +169,11 @@ class HybridSearcher:
         if slot:
             must.append(qm.FieldCondition(key="slot", match=qm.MatchValue(value=slot)))
         if support_filter:
-            must.append(
-                qm.FieldCondition(
-                    key="support_status",
-                    match=qm.MatchValue(value=support_filter.upper()),
-                )
-            )
+            must.append(qm.FieldCondition(key="support_status", match=qm.MatchValue(value=support_filter.upper())))
         if tags:
             must.append(qm.FieldCondition(key="tags", match=qm.MatchAny(any=tags)))
+        if only_obtainable:
+            must.append(qm.FieldCondition(key="is_obtainable", match=qm.MatchValue(value=True)))
 
         qfilter = qm.Filter(must=must) if must else None
         resp = self._get_qdrant().query_points(
@@ -173,12 +183,11 @@ class HybridSearcher:
             limit=limit,
             with_payload=["entity_id"],
         )
-        out: list[tuple[str, float]] = []
-        for pt in resp.points:
-            eid = (pt.payload or {}).get("entity_id")
-            if eid:
-                out.append((str(eid), float(pt.score)))
-        return out
+        return [
+            (str(pt.payload["entity_id"]), float(pt.score))
+            for pt in resp.points
+            if pt.payload and pt.payload.get("entity_id")
+        ]
 
     def search(
         self,
@@ -189,15 +198,19 @@ class HybridSearcher:
         slot: str | None = None,
         support_filter: str | None = None,
         tags: list[str] | None = None,
+        only_obtainable: bool = True,
+        league: str | None = None,
         limit: int = 15,
         rrf_k: int = 60,
         sem_weight: float = 1.25,
         fts_weight: float = 1.0,
     ) -> tuple[list[SearchHit], dict[str, Any]]:
-        """Run exact, semantic, or RRF hybrid search and return compact hits + metadata."""
         t0 = time.perf_counter()
         con = sqlite3.connect(str(self.db_path))
         con.row_factory = sqlite3.Row
+        cols = {row[1] for row in con.execute("PRAGMA table_info(entities)").fetchall()}
+        has_obt_col = "is_obtainable" in cols
+        has_league_col = "league" in cols
 
         fetch_k = max(limit * 3, 40)
         fts_ids: list[str] = []
@@ -205,20 +218,22 @@ class HybridSearcher:
         fallback_note: str | None = None
 
         if mode in {"exact", "hybrid"}:
-            fts_ids = self._fts_search(con, query, entity_types, slot, support_filter, fetch_k)
+            fts_ids = self._fts_search(
+                con, query, entity_types, slot, support_filter, only_obtainable, league, has_obt_col, has_league_col, fetch_k
+            )
 
         if mode in {"semantic", "hybrid"}:
             try:
-                sem_pairs = self._qdrant_search(query, entity_types, slot, support_filter, tags, fetch_k)
+                sem_pairs = self._qdrant_search(query, entity_types, slot, support_filter, tags, only_obtainable, fetch_k)
             except Exception as exc:
                 fallback_note = f"semantic unavailable ({exc.__class__.__name__}), used FTS5 fallback"
                 if mode == "semantic":
-                    fts_ids = self._fts_search(con, query, entity_types, slot, support_filter, fetch_k)
+                    fts_ids = self._fts_search(
+                        con, query, entity_types, slot, support_filter, only_obtainable, league, has_obt_col, has_league_col, fetch_k
+                    )
 
-        # Combine scores via Reciprocal Rank Fusion
         scores: dict[str, float] = {}
         sources: dict[str, list[str]] = {}
-
         if mode == "semantic" and sem_pairs:
             for eid, sim in sem_pairs:
                 scores[eid] = sim
@@ -232,18 +247,16 @@ class HybridSearcher:
                 sources.setdefault(eid, []).append("qdrant")
 
         ranked_ids = [eid for eid, _ in sorted(scores.items(), key=lambda kv: kv[1], reverse=True)]
-
-        # Post-filter tags if FTS5 returned items when tags filter is set
         hits: list[SearchHit] = []
         if ranked_ids:
             placeholders = ",".join("?" for _ in ranked_ids[:fetch_k])
+            extra_sel = ""
+            if has_obt_col:
+                extra_sel += ", is_obtainable"
+            if has_league_col:
+                extra_sel += ", league"
             rows = con.execute(
-                f"""
-                SELECT id, entity_type, name, slot, sub_type, support_status,
-                       tags_json, summary_mods
-                FROM entities
-                WHERE id IN ({placeholders})
-                """,
+                f"SELECT id, entity_type, name, slot, sub_type, support_status, tags_json, summary_mods{extra_sel} FROM entities WHERE id IN ({placeholders})",
                 ranked_ids[:fetch_k],
             ).fetchall()
             row_map = {str(r["id"]): r for r in rows}
@@ -252,6 +265,12 @@ class HybridSearcher:
             for eid in ranked_ids:
                 r = row_map.get(eid)
                 if r is None:
+                    continue
+                is_obt = bool(r["is_obtainable"]) if has_obt_col else True
+                item_league = str(r["league"] or "") if has_league_col else ""
+                if only_obtainable and not is_obt:
+                    continue
+                if league and item_league and item_league.lower() != league.strip().lower():
                     continue
                 r_tags = [str(t) for t in json.loads(r["tags_json"] or "[]")]
                 if req_tags_lower and not (req_tags_lower & {t.lower() for t in r_tags}):
@@ -269,18 +288,20 @@ class HybridSearcher:
                         sources=sources.get(eid, []),
                         tags=r_tags,
                         top_mods=mod_lines[:6],
+                        is_obtainable=is_obt,
+                        league=item_league,
                     )
                 )
                 if len(hits) >= limit:
                     break
 
         con.close()
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         meta: dict[str, Any] = {
             "mode": mode,
-            "elapsed_ms": round(elapsed_ms, 2),
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "fts_candidates": len(fts_ids),
             "semantic_candidates": len(sem_pairs),
+            "only_obtainable": only_obtainable,
         }
         if fallback_note:
             meta["warning"] = fallback_note

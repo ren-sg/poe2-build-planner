@@ -1,0 +1,574 @@
+"""Finite State Machine orchestrator for iterative PoE2 build synthesis with backtracking & Qdrant memory."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from poe2_workbench.db.schema import WorkbenchDatabase
+from poe2_workbench.engine.sessions import BuildSessionManager
+from poe2_workbench.graphs.tree_graph import PassiveTreeGraph
+from poe2_workbench.search.collections import (
+    BuildStateRecord,
+    QdrantKnowledgeStore,
+    RepairPatternRecord,
+)
+from poe2_workbench.synthesis.evaluator import WeightedBuildEvaluator
+from poe2_workbench.synthesis.models import (
+    BuildBlueprint,
+    BuildStage,
+    BuildTargets,
+    DiagnosisItem,
+    EvaluationResult,
+    StageSnapshot,
+    SynthesisResult,
+    TransitionRecord,
+)
+from poe2_workbench.synthesis.repairs import StageRepairEngine
+
+
+class BuildStateMachine:
+    """Explicit backtracking State Machine for synthesizing balanced PoE2 builds.
+
+    Lifecycle:
+      INIT -> CONCEPT -> SKILLS -> PASSIVE_TREE -> GEAR -> BUFFS_CONFIG -> EVALUATE
+      EVALUATE -> FINALIZE (when all hard gates & weighted targets pass)
+      EVALUATE -> BACKTRACK -> {SKILLS | PASSIVE_TREE | GEAR | BUFFS_CONFIG} -> EVALUATE
+
+    Anti-loop protection:
+      - `max_iterations`: hard ceiling on total FSM evaluation loops
+      - `max_backtracks_per_stage`: prevents thrashing on one stage
+      - `stagnation_limit`: stops if consecutive backtracks fail to improve rank/score
+      - `best_snapshot`: always restores the globally highest-ranked build state on FINALIZE
+    """
+
+    BACKTRACK_STAGES = (
+        BuildStage.SKILLS,
+        BuildStage.GEAR,
+        BuildStage.PASSIVE_TREE,
+        BuildStage.BUFFS_CONFIG,
+    )
+
+    def __init__(
+        self,
+        manager: BuildSessionManager,
+        *,
+        db_path: Path | None = None,
+        tree_graph: PassiveTreeGraph | None = None,
+        knowledge_store: QdrantKnowledgeStore | None = None,
+        max_iterations: int = 12,
+        max_backtracks_per_stage: int = 4,
+        stagnation_limit: int = 3,
+    ) -> None:
+        self.manager = manager
+        self.db_path = db_path or manager.settings.sqlite_path
+        self.tree_graph = tree_graph or PassiveTreeGraph(self.db_path)
+        self.knowledge_store = knowledge_store
+        self.evaluator = WeightedBuildEvaluator(manager, db_path=self.db_path, tree_graph=self.tree_graph)
+        self.max_iterations = max_iterations
+        self.max_backtracks_per_stage = max_backtracks_per_stage
+        self.stagnation_limit = stagnation_limit
+
+    def run(
+        self,
+        blueprint: BuildBlueprint,
+        *,
+        targets: BuildTargets | None = None,
+        persist_to_db: bool = True,
+        persist_to_qdrant: bool = True,
+        export_build: bool = False,
+        to_windows_pob2: bool = False,
+    ) -> SynthesisResult:
+        eff_targets = targets or BuildTargets.for_stage("endgame")
+        run_id = f"fsm_{uuid.uuid4().hex[:8]}"
+        repair_engine = StageRepairEngine(
+            self.manager, self.evaluator, knowledge_store=self.knowledge_store if persist_to_qdrant else None
+        )
+
+        transitions: list[TransitionRecord] = []
+        snapshots: list[StageSnapshot] = []
+        qdrant_hints: list[str] = []
+        stage_backtrack_counts: dict[BuildStage, int] = {s: 0 for s in self.BACKTRACK_STAGES}
+
+        # --- Stage 1: INIT -> CONCEPT ---
+        sess = self.manager.create(
+            name=blueprint.name,
+            level=blueprint.level,
+            class_name=blueprint.class_name,
+            ascendancy_name=blueprint.ascendancy_name,
+            ops=[
+                {"op": "set_quest_rewards", "preset": "endgame_balanced", "choices": blueprint.quest_choices},
+                {"op": "set_config", "preset": blueprint.config_preset},
+            ],
+        )
+        sid = sess.session_id
+        transitions.append(TransitionRecord(0, BuildStage.INIT, BuildStage.CONCEPT, f"Created {blueprint.class_name}/{blueprint.ascendancy_name} lvl {blueprint.level}"))
+        snapshots.append(StageSnapshot(0, BuildStage.CONCEPT, sess.xml, dict(sess.scorecard), note="Initial character + quest rewards"))
+
+        # --- Stage 2: SKILLS ---
+        skill_ops = [{"op": "clear_skills"}]
+        if blueprint.main_skill_op:
+            skill_ops.append(blueprint.main_skill_op)
+        skill_ops.extend(blueprint.secondary_skill_ops)
+        self.manager.patch(sid, skill_ops, return_mode="delta")
+        transitions.append(TransitionRecord(0, BuildStage.CONCEPT, BuildStage.SKILLS, "Equipped primary & secondary skill groups"))
+        snapshots.append(StageSnapshot(0, BuildStage.SKILLS, sess.xml, dict(sess.scorecard), note="Base skills"))
+
+        # --- Stage 3: PASSIVE_TREE ---
+        tree_ops, alloc_socket_count = self._build_initial_tree_ops(blueprint)
+        if tree_ops:
+            self.manager.patch(sid, tree_ops, return_mode="delta")
+            # Auto-prune any dangling Steiner travel stubs so Stage 3 leaves a clean tree
+            pat_tree = self.manager.extract_patterns(sid, include_allocated_ids=True)
+            alloc_ids = [int(n) for n in (pat_tree.get("allocated_node_ids") or [])]
+            if alloc_ids:
+                from poe2_workbench.hypotheses.tree_alternatives import PassiveTreeAdvisor
+
+                t_audit = PassiveTreeAdvisor(self.db_path, tree=self.tree_graph).audit_tree(alloc_ids, limit=4)
+                stubs = [int(s["node_id"]) for s in (t_audit.get("dead_end_stubs") or [])]
+                if stubs:
+                    self.manager.patch(sid, [{"op": "deallocate_nodes", "nodes": stubs}], return_mode="delta")
+        transitions.append(TransitionRecord(0, BuildStage.SKILLS, BuildStage.PASSIVE_TREE, f"Allocated Steiner tree ({len(blueprint.tree_targets)} targets + ascendancy, {alloc_socket_count} jewel sockets)"))
+        snapshots.append(StageSnapshot(0, BuildStage.PASSIVE_TREE, sess.xml, dict(sess.scorecard), note="Base passive tree"))
+
+        # --- Stage 4: GEAR ---
+        safe_jewels = list(blueprint.jewel_ops)[:alloc_socket_count] if alloc_socket_count > 0 else []
+        gear_and_jewel_ops = list(blueprint.gear_ops) + safe_jewels
+        if gear_and_jewel_ops:
+            self.manager.patch(sid, gear_and_jewel_ops, return_mode="delta")
+        transitions.append(TransitionRecord(0, BuildStage.PASSIVE_TREE, BuildStage.GEAR, f"Equipped {len(blueprint.gear_ops)} items + {len(safe_jewels)} jewels"))
+        snapshots.append(StageSnapshot(0, BuildStage.GEAR, sess.xml, dict(sess.scorecard), note="Base gear & jewels"))
+
+        # --- Stage 5: BUFFS_CONFIG ---
+        buff_ops = list(blueprint.buff_skill_ops)
+        if blueprint.config_values:
+            buff_ops.append({"op": "set_config", "preset": blueprint.config_preset, "values": blueprint.config_values})
+        if buff_ops:
+            self.manager.patch(sid, buff_ops, return_mode="delta")
+        transitions.append(TransitionRecord(0, BuildStage.GEAR, BuildStage.BUFFS_CONFIG, "Configured Spirit buffs, debuff kit, and combat flags"))
+        snapshots.append(StageSnapshot(0, BuildStage.BUFFS_CONFIG, sess.xml, dict(sess.scorecard), note="Base buffs & config"))
+
+        # --- Stage 6..N: EVALUATE <-> BACKTRACK Loop ---
+        current_eval = self.evaluator.evaluate(sid, eff_targets)
+        best_snapshot = StageSnapshot(1, BuildStage.EVALUATE, sess.xml, dict(sess.scorecard), current_eval, note="Initial full evaluation")
+        snapshots.append(best_snapshot)
+        transitions.append(
+            TransitionRecord(
+                1,
+                BuildStage.BUFFS_CONFIG,
+                BuildStage.EVALUATE,
+                f"Initial eval: Triad={current_eval.triad_score}, DPS={current_eval.full_dps:,.0f}, EHP={current_eval.total_ehp:,.0f}, HardFails={current_eval.hard_fail_count}",
+                triad_after=current_eval.triad_score,
+                dps_after=current_eval.full_dps,
+                ehp_after=current_eval.total_ehp,
+            )
+        )
+
+        iteration = 1
+        backtracks = 0
+        stagnation = 0
+        final_status = "CONVERGED"
+        failed_pairs: set[tuple[BuildStage, str]] = set()
+
+        while not (current_eval.passed_hard_gates and current_eval.passed_all_targets):
+            if iteration >= self.max_iterations:
+                final_status = "BEST_EFFORT_BUDGET_EXHAUSTED"
+                break
+            if stagnation >= self.stagnation_limit:
+                final_status = "BEST_EFFORT_STAGNATED"
+                break
+
+            chosen = self._select_backtrack_target(current_eval.diagnoses, stage_backtrack_counts, failed_pairs)
+            if chosen is None:
+                final_status = "BEST_EFFORT_BUDGET_EXHAUSTED"
+                break
+
+            target_stage, diag = chosen
+            iteration += 1
+            backtracks += 1
+            stage_backtrack_counts[target_stage] += 1
+
+            triad_before = current_eval.triad_score
+            dps_before = current_eval.full_dps
+            ehp_before = current_eval.total_ehp
+
+            transitions.append(
+                TransitionRecord(
+                    iteration,
+                    BuildStage.EVALUATE,
+                    BuildStage.BACKTRACK,
+                    f"Failed {diag.code}: {diag.message} -> routing back to {target_stage.value}",
+                    triad_before=triad_before,
+                    dps_before=dps_before,
+                    ehp_before=ehp_before,
+                )
+            )
+
+            outcome = repair_engine.repair(sid, target_stage, diag, blueprint, eff_targets, current_eval)
+            if outcome.qdrant_hint:
+                qdrant_hints.append(outcome.qdrant_hint)
+            if not outcome.applied:
+                failed_pairs.add((target_stage, diag.code))
+
+            current_eval = outcome.new_evaluation
+            transitions.append(
+                TransitionRecord(
+                    iteration,
+                    target_stage,
+                    BuildStage.EVALUATE,
+                    f"{'Applied' if outcome.applied else 'No-op'}: {outcome.description}",
+                    repair_applied=outcome.description if outcome.applied else "",
+                    triad_before=triad_before,
+                    triad_after=current_eval.triad_score,
+                    dps_before=dps_before,
+                    dps_after=current_eval.full_dps,
+                    ehp_before=ehp_before,
+                    ehp_after=current_eval.total_ehp,
+                )
+            )
+
+            snap = StageSnapshot(iteration, target_stage, sess.xml, dict(sess.scorecard), current_eval, note=outcome.description)
+            snapshots.append(snap)
+
+            if outcome.applied:
+                stagnation = 0
+                if current_eval.objective_rank > best_snapshot.evaluation.objective_rank:  # type: ignore[union-attr]
+                    best_snapshot = snap
+                    if persist_to_qdrant and self.knowledge_store is not None:
+                        self._record_learned_repair(blueprint, diag, target_stage, outcome.description, triad_before, dps_before, ehp_before, current_eval)
+            else:
+                stagnation += 1
+
+        # --- FINALIZE: Restore globally best state ---
+        sess.xml = best_snapshot.xml
+        sess.scorecard = best_snapshot.scorecard
+        final_eval = best_snapshot.evaluation or self.evaluator.evaluate(sid, eff_targets)
+        if final_eval.passed_hard_gates and final_eval.passed_all_targets:
+            final_status = "CONVERGED"
+
+        transitions.append(
+            TransitionRecord(
+                iteration + 1,
+                BuildStage.EVALUATE,
+                BuildStage.FINALIZE,
+                f"Finalized ({final_status}): Triad={final_eval.triad_score}, DPS={final_eval.full_dps:,.0f}, EHP={final_eval.total_ehp:,.0f}",
+                triad_after=final_eval.triad_score,
+                dps_after=final_eval.full_dps,
+                ehp_after=final_eval.total_ehp,
+            )
+        )
+
+        benchmark_cmp = self._compare_benchmark(blueprint, final_eval)
+        exported_files: dict[str, Any] = {}
+        if export_build:
+            exported_files = self.manager.export(sid, to_windows_pob2=to_windows_pob2, save_local_xml=True)
+
+        report_md = self._format_report_markdown(
+            run_id, blueprint, eff_targets, final_status, iteration, backtracks, final_eval, transitions, qdrant_hints, benchmark_cmp
+        )
+
+        if persist_to_db:
+            self._persist_run_to_sqlite(run_id, blueprint, eff_targets, final_status, iteration, backtracks, final_eval, snapshots)
+        if persist_to_qdrant and self.knowledge_store is not None:
+            self._persist_state_to_qdrant(run_id, blueprint, eff_targets, final_eval)
+
+        return SynthesisResult(
+            run_id=run_id,
+            build_name=blueprint.name,
+            archetype=blueprint.archetype,
+            status=final_status,
+            session_id=sid,
+            iterations=iteration,
+            backtracks_count=backtracks,
+            final_evaluation=final_eval,
+            transitions=transitions,
+            qdrant_hints_used=qdrant_hints,
+            benchmark_comparison=benchmark_cmp,
+            exported_files=exported_files,
+            report_markdown=report_md,
+        )
+
+    def _build_initial_tree_ops(self, blueprint: BuildBlueprint) -> tuple[list[dict[str, Any]], int]:
+        nodes_to_alloc: list[int] = []
+        seen: set[int] = set()
+
+        def _add_ids(ids: list[int]) -> None:
+            for nid in ids:
+                if nid not in seen:
+                    seen.add(nid)
+                    nodes_to_alloc.append(nid)
+
+        if blueprint.tree_start and blueprint.tree_targets:
+            plan = self.tree_graph.plan_steiner(blueprint.tree_start, blueprint.tree_targets)
+            _add_ids([int(n) for n in (plan.get("allocated_node_ids") or plan.get("node_ids") or [])])
+
+        # Connect Ascendancy Start -> every target ascendancy notable so 8/8 points are genuinely active
+        if blueprint.ascendancy_nodes and blueprint.ascendancy_name:
+            asc_start = next(
+                (
+                    nid
+                    for nid, nd in self.tree_graph.nodes_by_id.items()
+                    if nd.get("node_type") == "ascendancy_start"
+                    and str(nd.get("ascendancy_name") or "").lower() == blueprint.ascendancy_name.lower()
+                ),
+                None,
+            )
+            if asc_start is not None:
+                _add_ids([int(asc_start)])
+                for target_name in blueprint.ascendancy_nodes:
+                    target_id = next(
+                        (
+                            nid
+                            for nid, nd in self.tree_graph.nodes_by_id.items()
+                            if str(nd.get("ascendancy_name") or "").lower() == blueprint.ascendancy_name.lower()
+                            and str(nd.get("name") or "").lower() == target_name.lower()
+                        ),
+                        None,
+                    )
+                    if target_id is not None:
+                        sp = self.tree_graph.shortest_path(asc_start, target_id)
+                        _add_ids([int(n) for n in (sp.get("node_ids") or [])])
+        if not nodes_to_alloc:
+            return [], 0
+        socket_count = sum(
+            1 for nid in nodes_to_alloc if self.tree_graph.nodes_by_id.get(nid, {}).get("node_type") == "jewel_socket"
+        )
+        return (
+            [
+                {
+                    "op": "allocate_nodes",
+                    "nodes": nodes_to_alloc,
+                    "attribute_cycle": blueprint.attribute_cycle,
+                }
+            ],
+            socket_count,
+        )
+
+    def _select_backtrack_target(
+        self,
+        diagnoses: list[DiagnosisItem],
+        stage_counts: dict[BuildStage, int],
+        failed_pairs: set[tuple[BuildStage, str]],
+    ) -> tuple[BuildStage, DiagnosisItem] | None:
+        fallback_map: dict[str, list[BuildStage]] = {
+            "dps_deficit": [BuildStage.SKILLS, BuildStage.GEAR, BuildStage.PASSIVE_TREE, BuildStage.BUFFS_CONFIG],
+            "ehp_deficit": [BuildStage.GEAR, BuildStage.PASSIVE_TREE, BuildStage.BUFFS_CONFIG],
+            "phys_max_hit": [BuildStage.GEAR, BuildStage.PASSIVE_TREE, BuildStage.BUFFS_CONFIG],
+            "res_deficit": [BuildStage.GEAR, BuildStage.PASSIVE_TREE],
+            "mana_sustain": [BuildStage.GEAR, BuildStage.PASSIVE_TREE, BuildStage.SKILLS],
+            "attr_deficit": [BuildStage.PASSIVE_TREE, BuildStage.GEAR],
+            "spirit_deficit": [BuildStage.BUFFS_CONFIG, BuildStage.GEAR],
+            "skill_invalid": [BuildStage.SKILLS],
+            "tree_dead_ends": [BuildStage.PASSIVE_TREE],
+            "unique_policy": [BuildStage.GEAR],
+            "gear_realism": [BuildStage.GEAR],
+            "button_economy": [BuildStage.BUFFS_CONFIG],
+            "life_regen": [BuildStage.BUFFS_CONFIG, BuildStage.GEAR, BuildStage.PASSIVE_TREE],
+        }
+        for diag in diagnoses:
+            candidates = [diag.target_stage] + [
+                s for s in fallback_map.get(diag.repair_tag, list(self.BACKTRACK_STAGES)) if s != diag.target_stage
+            ]
+            for st in candidates:
+                if (st, diag.code) in failed_pairs:
+                    continue
+                if stage_counts.get(st, 0) < self.max_backtracks_per_stage:
+                    return st, diag
+        return None
+
+    def _compare_benchmark(self, blueprint: BuildBlueprint, ev: EvaluationResult) -> dict[str, Any] | None:
+        ref = blueprint.benchmark
+        if ref is None:
+            return None
+        return {
+            "reference_label": ref.label,
+            "source_url": ref.source_url,
+            "dps_ratio_vs_ref": round(ev.full_dps / max(ref.full_dps, 1.0), 2) if ref.full_dps > 0 else None,
+            "ehp_ratio_vs_ref": round(ev.total_ehp / max(ref.total_ehp, 1.0), 2) if ref.total_ehp > 0 else None,
+            "phys_mh_ratio_vs_ref": round(ev.phys_max_hit / max(ref.phys_max_hit, 1.0), 2) if ref.phys_max_hit > 0 else None,
+            "ref_full_dps": ref.full_dps,
+            "ref_total_ehp": ref.total_ehp,
+            "ref_phys_max_hit": ref.phys_max_hit,
+            "notes": ref.notes,
+        }
+
+    def _persist_run_to_sqlite(
+        self,
+        run_id: str,
+        blueprint: BuildBlueprint,
+        targets: BuildTargets,
+        status: str,
+        iterations: int,
+        backtracks: int,
+        ev: EvaluationResult,
+        snapshots: list[StageSnapshot],
+    ) -> None:
+        db = WorkbenchDatabase(self.db_path)
+        db.ensure_schema()
+        now = datetime.now(timezone.utc).isoformat()
+        with db as con:
+            con.execute(
+                """
+                INSERT OR REPLACE INTO synthesis_runs
+                    (run_id, build_name, archetype, stage_preset, status, final_stage, iterations, backtracks,
+                     triad_score, full_dps, total_ehp, phys_max_hit, summary_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    run_id, blueprint.name, blueprint.archetype, targets.stage_preset, status,
+                    BuildStage.FINALIZE.value, iterations, backtracks,
+                    ev.triad_score, ev.full_dps, ev.total_ehp, ev.phys_max_hit,
+                    json.dumps(ev.to_compact_dict(), ensure_ascii=False), now, now,
+                ),
+            )
+            for s in snapshots:
+                se = s.evaluation
+                con.execute(
+                    """
+                    INSERT INTO synthesis_checkpoints
+                        (run_id, iteration, stage, triad_score, full_dps, total_ehp, passed_hard_gates, snapshot_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        run_id, s.iteration, s.stage.value,
+                        se.triad_score if se else 0.0,
+                        se.full_dps if se else 0.0,
+                        se.total_ehp if se else 0.0,
+                        1 if (se and se.passed_hard_gates) else 0,
+                        json.dumps({"note": s.note}, ensure_ascii=False), now,
+                    ),
+                )
+
+    def _persist_state_to_qdrant(
+        self,
+        run_id: str,
+        blueprint: BuildBlueprint,
+        targets: BuildTargets,
+        ev: EvaluationResult,
+    ) -> None:
+        if self.knowledge_store is None:
+            return
+        try:
+            rec = BuildStateRecord(
+                state_id=f"{run_id}:final",
+                run_id=run_id,
+                build_name=blueprint.name,
+                archetype=blueprint.archetype,
+                stage=BuildStage.FINALIZE.value,
+                stage_preset=targets.stage_preset,
+                class_name=blueprint.class_name,
+                ascendancy_name=blueprint.ascendancy_name,
+                main_skill=str(blueprint.main_skill_op.get("active_skill", "")),
+                triad_score=ev.triad_score,
+                dps_score=ev.dps_score,
+                defense_score=ev.defense_score,
+                comfort_score=ev.comfort_score,
+                full_dps=ev.full_dps,
+                total_ehp=ev.total_ehp,
+                phys_max_hit=ev.phys_max_hit,
+                passed_hard_gates=ev.passed_hard_gates,
+                unique_count=len(ev.uniques_equipped),
+                uniques=[str(u.get("name", "")) for u in ev.uniques_equipped],
+                weaknesses=[d.code for d in ev.diagnoses],
+                notes=blueprint.notes,
+            )
+            self.knowledge_store.upsert_build_state(rec)
+        except Exception:
+            pass
+
+    def _record_learned_repair(
+        self,
+        blueprint: BuildBlueprint,
+        diag: DiagnosisItem,
+        stage: BuildStage,
+        desc: str,
+        triad_before: float,
+        dps_before: float,
+        ehp_before: float,
+        ev: EvaluationResult,
+    ) -> None:
+        if self.knowledge_store is None:
+            return
+        try:
+            dps_pct = ((ev.full_dps - dps_before) / max(dps_before, 1.0)) * 100.0
+            ehp_pct = ((ev.total_ehp - ehp_before) / max(ehp_before, 1.0)) * 100.0
+            rec = RepairPatternRecord(
+                pattern_id=f"learned:{blueprint.archetype}:{stage.value}:{diag.code}:{uuid.uuid4().hex[:6]}",
+                deficit_kind=diag.repair_tag,
+                target_stage=stage.value,
+                archetype=blueprint.archetype,
+                symptom=diag.message,
+                action_summary=desc,
+                source="fsm_verified",
+                delta_dps_pct=round(dps_pct, 1),
+                delta_ehp_pct=round(ehp_pct, 1),
+                delta_triad=round(ev.triad_score - triad_before, 1),
+                tags=[blueprint.archetype, stage.value.lower(), diag.repair_tag],
+            )
+            self.knowledge_store.upsert_repair_pattern(rec)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _format_report_markdown(
+        run_id: str,
+        bp: BuildBlueprint,
+        targets: BuildTargets,
+        status: str,
+        iterations: int,
+        backtracks: int,
+        ev: EvaluationResult,
+        transitions: list[TransitionRecord],
+        hints: list[str],
+        benchmark_cmp: dict[str, Any] | None,
+    ) -> str:
+        arch = ev.defense_architecture
+        lines = [
+            f"# Build Synthesis State Machine Report — {bp.name}",
+            "",
+            f"- **Run ID:** `{run_id}` | **Status:** `{status}` | **Stage Preset:** `{targets.stage_preset}`",
+            f"- **Class / Ascendancy:** `{bp.class_name}` / `{bp.ascendancy_name}` (Level {bp.level})",
+            f"- **Iterations:** `{iterations}` | **Backtracks:** `{backtracks}`",
+            f"- **Triad Score:** **{ev.triad_score:.1f}** (DPS `{ev.dps_score:.1f}` × Defense `{ev.defense_score:.1f}` × Comfort `{ev.comfort_score:.1f}`)",
+            f"- **Offence:** Full DPS = `{ev.full_dps:,.0f}` (Floor `{targets.min_full_dps:,.0f}`, Target `{targets.target_full_dps:,.0f}`)",
+            f"- **Defence:** EHP = `{ev.total_ehp:,.0f}` | Phys Max Hit = `{ev.phys_max_hit:,.0f}` | Ele Max Hit = `{ev.ele_max_hit:,.0f}` | Chaos Max Hit = `{ev.chaos_max_hit:,.0f}`",
+            f"- **Uniques ({len(ev.uniques_equipped)}/{targets.max_unique_items}):** {', '.join(str(u.get('name')) for u in ev.uniques_equipped) or 'None'} | Legacy unobtainable: `{len(ev.legacy_uniques)}`",
+            "",
+            "## Defense Architecture & EHP Caveats",
+            f"- **Layers:** {', '.join(arch.get('primary_layers') or []) or 'Base Pool'}",
+            f"- **Pool:** Life `{arch['pool']['life']:.0f}` + ES `{arch['pool']['energy_shield']:.0f}` (Total `{arch['pool']['total_pool']:.0f}`)",
+            f"- **Mitigation:** Armour `{arch['mitigation']['armour']:.0f}`, PDR `{arch['mitigation']['phys_dr']:.1f}%`, Min Ele Res `{arch['mitigation']['ele_min_res']:.0f}%`, Chaos Res `{arch['mitigation']['chaos_res']:.0f}%`",
+            f"- **Avoidance:** Evasion `{arch['avoidance']['evade_chance']:.1f}%`, Deflect `{arch['avoidance']['deflect_chance']:.1f}%`, Block `{arch['avoidance']['block_chance']:.1f}%`",
+            f"- **Recovery:** Net Life Regen `{arch['recovery']['life_regen_net']:.1f}/s`, Leech `{arch['recovery']['life_leech_rate']:.1f}/s`, Mana Net `{arch['recovery']['mana_net_sustain']:+.1f}/s`",
+        ]
+        for cav in arch.get("ehp_caveats") or []:
+            lines.append(f"  - *Caveat:* {cav}")
+
+        if benchmark_cmp:
+            lines.extend([
+                "",
+                f"## Benchmark Comparison ({benchmark_cmp['reference_label']})",
+                f"- Reference DPS: `{benchmark_cmp['ref_full_dps']:,.0f}` (Ratio: `{benchmark_cmp['dps_ratio_vs_ref']}x`)",
+                f"- Reference EHP: `{benchmark_cmp['ref_total_ehp']:,.0f}` (Ratio: `{benchmark_cmp['ehp_ratio_vs_ref']}x`)",
+                f"- Reference Phys Max Hit: `{benchmark_cmp['ref_phys_max_hit']:,.0f}` (Ratio: `{benchmark_cmp['phys_mh_ratio_vs_ref']}x`)",
+            ])
+
+        lines.extend(["", "## State Machine Transition Log", "", "| Iter | Transition | Reason / Repair | Triad | Full DPS | EHP |", "|---:|---|---|---:|---:|---:|"])
+        for t in transitions:
+            txt = (t.repair_applied or t.reason).replace("|", "\\|")
+            lines.append(f"| {t.iteration} | `{t.from_stage.value} → {t.to_stage.value}` | {txt} | {t.triad_after:.1f} | {t.dps_after:,.0f} | {t.ehp_after:,.0f} |")
+
+        if ev.diagnoses:
+            lines.extend(["", "## Remaining Open Diagnoses"])
+            for d in ev.diagnoses:
+                lines.append(f"- **[{d.severity.value}] `{d.code}`** ({d.target_stage.value}): {d.message}")
+
+        if hints:
+            lines.extend(["", "## Qdrant Repair Hints Consulted"])
+            for h in hints[:6]:
+                lines.append(f"- {h}")
+
+        return "\n".join(lines) + "\n"

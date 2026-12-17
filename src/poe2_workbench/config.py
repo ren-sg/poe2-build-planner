@@ -19,6 +19,8 @@ class Settings(BaseSettings):
 
     qdrant_url: str = Field(default="http://127.0.0.1:6333")
     qdrant_collection: str = Field(default="poe2_entities")
+    qdrant_states_collection: str = Field(default="poe2_build_states")
+    qdrant_repairs_collection: str = Field(default="poe2_repair_patterns")
     sqlite_path: Path = Field(default=Path("data/poe2_workbench.db"))
 
     embedding_base_url: str = Field(default="http://127.0.0.1:8088/v1")

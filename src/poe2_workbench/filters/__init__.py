@@ -1,7 +1,10 @@
 """NeverSink PoE2 filter sync, BaseType/Class validation, and non-destructive overlay compiler."""
 
+from poe2_workbench.filters.compiler import OverlayCompiler
+from poe2_workbench.filters.drafter import BuildOverlayDrafter
 from poe2_workbench.filters.neversink import (
     ChangelogRelease,
+    NeverSinkRepository,
     NeverSinkSyncResult,
     extract_neversink_vocabulary,
     list_neversink_catalog,
@@ -24,14 +27,19 @@ from poe2_workbench.filters.overlay import (
     save_overlay_yaml,
     validate_overlay,
 )
+from poe2_workbench.filters.validator import OverlayValidator
 
 __all__ = [
     "BaseHighlightSpec",
+    "BuildOverlayDrafter",
     "ChangelogRelease",
     "CompileResult",
     "CustomRuleSpec",
     "FilterOverlaySpec",
+    "NeverSinkRepository",
     "NeverSinkSyncResult",
+    "OverlayCompiler",
+    "OverlayValidator",
     "StyleSpec",
     "UniqueHighlightSpec",
     "ValidationReport",

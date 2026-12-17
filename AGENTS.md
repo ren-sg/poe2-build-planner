@@ -1,13 +1,16 @@
 # PoE2 First-Principles Research Workbench — Agent Rules
 
+> **Quick Onboarding for Agents in a New Chat:** Read [docs/AGENT_QUICKSTART.md](docs/AGENT_QUICKSTART.md) (intake vs direct-brief startup, parameterization, expected output contract) and [docs/BUILD_PIPELINE.md](docs/BUILD_PIPELINE.md) (State Machine cycles, backtracking routing, 3 Qdrant collections, OOP architecture).
+
 ## 1. First-Principles Mandate (with Optional Calibration)
 - Every build MUST be synthesized from first principles using verified PoE2 game mechanics, graph synergies, and isolated headless PoB2 probes — NEVER copy a meta build 1-to-1.
-- `poe.ninja` is allowed ONLY optionally during initial tuning/calibration (when genuinely helpful to calibrate realistic DPS/defense targets or inspect mechanical patterns via `extract_patterns`) and as an optional read-only economy/price reference. Distill any verified insight into compact `research_ledger(category="poeninja_insight")` notes rather than keeping raw builds.
+- `poe.ninja` is allowed ONLY optionally during initial tuning/calibration (via `build_session(action="load", xml_or_code=<url>)` or `synthesize_build(poeninja_reference_url=...)`) to calibrate realistic DPS/defense targets or inspect mechanical patterns via `extract_patterns`. Distill verified insights into compact `research_ledger(category="poeninja_insight")` notes rather than keeping raw builds.
 
-## 2. Token-Budget Discipline
+## 2. Token-Budget Discipline & Modularity
 - NEVER read raw files inside `vendor/PathOfBuilding-PoE2/src/Data/`, `vendor/PathOfBuilding-PoE2/src/TreeData/`, or full PoB2 XML exports directly into LLM context.
-- Always query structured data via `poe2-mechanics-mcp` (compact projection, strict `limit`) and simulate via `pob2-engine-mcp` (stateful `session_id`, delta-only responses, batch `sweep_candidates`, compact `extract_patterns`).
-- Persist verified mechanics, gear/buff patterns, and calibration insights in SQLite `research_ledger` (concise summaries `<= 900 chars`) so future sessions never re-investigate solved mechanics or bloat context.
+- Always query structured data via `poe2-mechanics-mcp` (compact projection, strict `limit`) and simulate via `pob2-engine-mcp` (stateful `session_id`, delta-only responses, batch `sweep_candidates`, compact `extract_patterns`, `synthesize_build`).
+- Persist verified mechanics, gear/buff patterns, and calibration insights in SQLite `research_ledger` (concise summaries `<= 900 chars`) and let `BuildStateMachine` persist build checkpoints & learned fixes in Qdrant (`poe2_build_states`, `poe2_repair_patterns`).
+- Keep all code modules strictly OOP and `<= 1000` lines per file (`test_all_source_and_lua_files_under_1000_lines` enforces this).
 
 ## 3. Red-Mod Honesty Protocol
 - Always inspect `ModParser` support status (`SUPPORTED` / `PARTIAL` / `UNSUPPORTED_EXPLICIT` / `UNSUPPORTED_UNPARSED`) before trusting PoB2 calculated numbers.
@@ -16,15 +19,22 @@
 
 ## 4. Upstream Immutability
 - NEVER edit files inside `vendor/PathOfBuilding-PoE2/` or `vendor/NeverSink-Filter-for-PoE2/`.
-- All Lua bridges, ETL scripts, hypothesis modules, and item filter overlays live outside `vendor/` so `git pull --ff-only` stays clean.
+- All Lua bridges (`engine/lua/`), ETL scripts, synthesis State Machine modules, and item filter overlays live outside `vendor/` so `git pull --ff-only` stays clean.
 
-## 5. PoE2 Math, Skill Tags & Realistic Gear Guardrails
+## 5. PoE2 Math, Non-Legacy Uniques, Skill Tags & Realistic Gear Guardrails
 - Damage conversion in PoE2 scales ONLY with modifiers to the final damage type (unlike PoE1).
-- ALWAYS run `build_session(action="validate_skills")` before finalizing any build to guarantee zero dead supports or weapon-type mismatches (including Weapon Set I/II).
-- NEVER fabricate mirror-tier 6×T1 max-roll rare items! Always pass `build_session(action="audit_gear", stage=...)` with achievable trade/craft compromises (incomplete slots, mixed tiers, mid-tier rolls from SQLite `suggest_affix`), plus stage-appropriate Quality, Runes/Soul Cores, Amulet Anoints, Jewels, Flasks, and Charms.
-- Always validate hard invariants: Resistance caps, EHP / Phys & Ele / Chaos Max Hits, Attribute requirements, Spirit reservation budget, and all 17 Quest Rewards.
+- **Current-League Non-Legacy Uniques & Unique Cap:** ALWAYS filter `only_obtainable=True` in `search_entities` and `hypothesis_lab(action="unique_candidates")`. NEVER equip `"No longer obtainable"` legacy uniques (e.g., `The Deepest Tower`, `Infernoclasp`, `Wylund's Stake`), ALWAYS use `Current` unique variants, and enforce the unique slot cap (`max_unique_items <= 3`, `<= 2` on budget) so builds stay balanced with realistic rares.
+- ALWAYS run `build_session(action="validate_skills")` before finalizing any build to guarantee zero dead supports or weapon-type mismatches.
+- NEVER fabricate mirror-tier 6×T1 max-roll rare items OR league-start/mid-budget multi-chase-mod trade jackpots! Always pass `build_session(action="audit_gear", stage=...)` (chase-mod caps: `budget <= 1`, `comfort <= 2`, `endgame <= 3` non-weapon chase mods) with achievable rolls from SQLite `suggest_affix`, plus Quality, Runes/Soul Cores, Amulet Anoints, Jewels, Flasks, and Charms.
+- ALWAYS audit the passive tree via `hypothesis_lab(action="audit_tree", allocated_node_ids=...)`: **zero dead-end travel stubs** (`dead_end_points == 0`).
+- Validate hard invariants: Resistance caps (`>= 75%` Ele, non-negative Chaos / `>= 20%` endgame), healthy EHP (`>= 15k` budget, `>= 25k` endgame) & Phys/Ele/Chaos Max Hits, **boss-viable Mana sustainability** (`mana_regen + mana_leech >= mana_cost_per_sec`, or Blood Magic/Lifetap), **non-negative Net Life Regen** (`NetLifeRegen >= 0`), comfortable AoE radius (`>= 1.4m`), Attribute requirements, Spirit reservation budget (`>= 0`), and all 17 Quest Rewards.
 
-## 6. Playstyle Comfort, Defensive Balance & Toggleable Hypotheses
-- Optimize the configurable triad **Defense × DPS × Comfort** — never build glass-cannon "PoB warriors" or clunky 6+ button chores (keep 1–4 active buttons; passive Spirit buffs excluded).
-- Respect saved `comfort_feedback` and `hypothesis_flags` (`hypothesis_lab`) so experimental advisors (`tree_alternatives`, `unique_experiments`, `gear_realism_guard`, `poeninja_calibration`, `weapon_swap_combos`) can be toggled cleanly ON/OFF.
-- Present builds as a **3-stage Progression Curve** (`Budget → Comfort Breakpoint → Optimal Endgame`) including alternative defense/comfort tree nodes, unique item experiments (budget, optimal, and defense/comfort utility uniques), buff/debuff kits, and matching NeverSink filter rules.
+## 6. Agent Entry Modes, State Machine Backtracking & Comfort Triad
+- **Two Entry Modes in New Chats:**
+  - If the user's request is broad/unspecified ("собери билд"), ask **1 concise batch of 4–5 intake questions** (archetype/playstyle, stage `budget|comfort|endgame`, Triad weights + DPS/EHP targets, unique/league policy, optional `poe.ninja` URL or loot filter) before synthesizing.
+  - If the user provides an explicit initial brief, extract `BuildTargets` + `BuildBlueprint` immediately, state assumptions briefly, and start synthesis without redundant questions.
+- **Backtracking State Machine (`BuildStateMachine` / `synthesize_build`):** Build synthesis follows `INIT → CONCEPT → SKILLS → PASSIVE_TREE → GEAR → BUFFS_CONFIG → EVALUATE ⇄ BACKTRACK → FINALIZE`. Whenever final weighted evaluation fails a hard gate or target floor (e.g. Endgame `min_full_dps >= 1M`, target `5–6M+`, EHP/Max Hit balance), diagnose the root cause and backtrack to the responsible stage (`SKILLS`, `PASSIVE_TREE`, `GEAR`, or `BUFFS_CONFIG`) with greedy checkpoint rollback and anti-loop limits (`max_iterations`, `stagnation_limit`, `max_backtracks_per_stage`).
+- Optimize the configurable triad **Defense × DPS × Comfort** — keep 1–4 active buttons (passive Spirit buffs excluded) and **single Weapon Set I** (`avoid_weapon_swap=True`, `weapon_swap_combos` OFF by default).
+- **Explicit Defense Architecture & EHP Honesty:** ALWAYS explain Pool, Avoidance, Mitigation, and Recovery AND state EHP caveats (Max Hit vs one-shots, Armour falloff on big slams, Block/Evasion variance, DoT bypass).
+- **Alternative Main Attack Skill Gems:** ALWAYS benchmark and present 2–3 alternative main attack skill gem options (DPS vs AoE/mobility/comfort trade-offs).
+- Present builds as a **3-stage Progression Curve** (`Budget → Comfort Breakpoint → Optimal Endgame`) with transition/backtracking trace, tested non-legacy unique alternatives, swappable defense/comfort tree nodes, PoB2 export, and optional NeverSink `.filter` overlay.

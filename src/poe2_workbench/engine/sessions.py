@@ -253,10 +253,14 @@ class BuildSessionManager:
         else:
             out["summary"] = {
                 "combined_dps": sess.scorecard["offence"]["combined_dps"],
+                "full_dps": sess.scorecard["offence"].get("full_dps", 0),
+                "aoe_radius": sess.scorecard["offence"].get("aoe_radius", 0),
                 "total_ehp": sess.scorecard["defence"]["total_ehp"],
                 "phys_max_hit": sess.scorecard["defence"]["phys_max_hit"],
                 "life": sess.scorecard["defence"]["life"],
+                "life_regen": sess.scorecard["defence"].get("life_regen", 0),
                 "energy_shield": sess.scorecard["defence"]["energy_shield"],
+                "mana_net_sustain": sess.scorecard["resources"].get("mana_net_sustain", 0),
                 "spirit_unreserved": sess.scorecard["resources"]["spirit_unreserved"],
                 "unparsed_mods": sess.scorecard["unparsed_mod_count"],
             }
@@ -353,6 +357,7 @@ class BuildSessionManager:
                 },
                 "full_dps": sc["offence"]["full_dps"],
                 "combined_dps": sc["offence"]["combined_dps"],
+                "aoe_radius": sc["offence"].get("aoe_radius", 0.0),
                 "total_ehp": sc["defence"]["total_ehp"],
                 "phys_max_hit": sc["defence"]["phys_max_hit"],
                 "ele_max_hit": min(
@@ -361,6 +366,9 @@ class BuildSessionManager:
                     sc["defence"]["lightning_max_hit"],
                 ),
                 "chaos_max_hit": sc["defence"]["chaos_max_hit"],
+                "life_regen": sc["defence"].get("life_regen", 0.0),
+                "mana_cost_per_sec": sc["resources"].get("mana_cost_per_sec", 0.0),
+                "mana_net_sustain": sc["resources"].get("mana_net_sustain", 0.0),
                 "ele_min_res": min(
                     sc["defence"]["fire_res"],
                     sc["defence"]["cold_res"],
@@ -373,6 +381,7 @@ class BuildSessionManager:
                 "triad_weights_used": comfort["triad_weights_used"],
                 "comfort_score": comfort["comfort_score"],
                 "defense_layers": comfort["active_defense_layers"],
+                "defense_architecture": comfort["defense_architecture"],
                 "invariants": comfort["invariants"],
                 "axes": comfort["axes"],
             }

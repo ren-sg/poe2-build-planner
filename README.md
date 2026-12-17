@@ -1,121 +1,133 @@
 # PoE2 First-Principles Mechanics Research Workbench
 
-Локальная исследовательская платформа на базе `PathOfBuildingCommunity/PathOfBuilding-PoE2` для **анализа механик Path of Exile 2 с нуля (*first-principles*)**, поиска неочевидных синергий, изолированной проверки гипотез через реальный headless-движок PoB2 и синтеза собственных билдов с балансом **Защита × ДПС × Удобство**.
+Локальная исследовательская платформа на базе `PathOfBuildingCommunity/PathOfBuilding-PoE2` для **анализа механик Path of Exile 2 с нуля (*first-principles*)**, изолированной проверки гипотез в headless-движке PoB2 и **автоматического синтеза билдов через State Machine с возвратом на стадии (backtracking)** по весам **Защита × ДПС × Удобство**.
 
-> **Принцип проекта:** мы не копируем мета-билды с `poe.ninja`. Каждый билд строится из проверенных игровых данных, графа взаимодействий, аудита «красных» (неподдерживаемых PoB2) модов и точных расчётов в `HeadlessWrapper.lua`.
+> **Документация для быстрого старта:**
+> - 🤖 **[docs/AGENT_QUICKSTART.md](./docs/AGENT_QUICKSTART.md)** — быстрый вход для AI-агента в новом чате (2 режима: стартовые вопросы vs готовое описание, таблица параметров, контракт ожидаемого результата).
+> - ⚙️ **[docs/BUILD_PIPELINE.md](./docs/BUILD_PIPELINE.md)** — полная схема циклов State Machine, маршрутизация откатов, greedy rollback, фильтр легаси-уников и 3 коллекции Qdrant.
+> - 📜 **[AGENTS.md](./AGENTS.md)** — обязательные правила агента и инварианты качества билдов.
 
 ---
 
 ## Статус проекта (подробнее в [ROADMAP.md](./ROADMAP.md))
 
-| Фаза | Статус | Что уже работает |
+| Фаза | Статус | Что работает |
 |---|---|---|
-| **Фаза 0** — Инфраструктура | ✅ Готово | `Docker Compose` (`Qdrant`, `pob2-worker`), `uv`, `AGENTS.md`, `vendor/` апстримы, `workbench doctor`. |
-| **Фаза 1** — LuaJIT ETL + SQLite | ✅ Готово | Выгрузка `20,476` сущностей и `43,872` модов за ~12 с, FTS5 поиск `<2 мс`, аудит красных модов `ModParser`, `patch_diff`. |
-| **Фаза 2** — Qdrant + Графы + MCP | ✅ Готово | Гибридный RU/EN поиск (`intfloat/multilingual-e5-large`, `Recall@15 = 0.938`, `16.7 мс`), графы `NetworkX` (дерево + синергии), патчноуты, `poe2-mechanics-mcp`, 3 Antigravity Skills. |
-| **Фаза 3** — Headless PoB2 + MCP | ✅ Готово | Пул LuaJIT-воркеров (`rpc_worker.lua`), `pob2-engine-mcp` (`probe_mechanic`, stateful-сессии с дельтами, параллельный `sweep_candidates`, 6-осевой `Comfort Score`), прямой экспорт `.xml` в десктопный PoB2. |
-| **Фаза 4** — Глубокий синтез билдов (финал ядра) | ✅ Готово | Валидация тегов/оружия (`validate_skills`), реализм рарных вещей без 6×T1 (`audit_gear`, `suggest_affix`), руны/аноинты/джевелы/фласки/чармы/атрибуты дерева, изолированный переключаемый `hypothesis_lab` (`tree_alternatives` + `unique_experiments`), компактный `extract_patterns` (`~374` токена) и дочерний [TUNING_ROADMAP.md](./TUNING_ROADMAP.md). |
-| **Фаза 5** — Фильтры NeverSink | ✅ Готово | Синхронизация апстрима `NeverSink-Filter-for-PoE2` + `CHANGELOG` diff, экономически безопасные аддитивные `filter_overlay.yaml` поверх пресетов NeverSink (не скрывают ценные дропы для других классов), опрос этапа игры, отчёт «что добавлено / что убрано», экспорт в PoE2, MCP `filter_manager`, скил `poe2-filter-overlay`. |
-| **Фаза 6** — Отложенные QoL | 🗓️ По запросу | Тематический генератор никнеймов PoE2 и шпаргалки прогрессии. |
+| **Фаза 0** — Инфраструктура | ✅ Готово | `Docker Compose` (`Qdrant`, `pob2-worker`), `uv`, `AGENTS.md`, `vendor/` апстримы (`PoB2@01b8050`, `NeverSink@8d52bb0`), `WorkbenchDoctor`. |
+| **Фаза 1** — Модульный LuaJIT ETL + SQLite v3 | ✅ Готово | Модульный экспорт (`engine/lua/etl/`), `20 475` сущностей, FTS5 `<2 мс`, аудит красных модов `ModParser`, **авто-фильтр легаси/недоступных уников** (`is_obtainable`, `league`, `Current`-варианты), `SnapshotDiffer`, `PatchNotesIngestor`. |
+| **Фаза 2** — 3 коллекции Qdrant + Графы + MCP | ✅ Готово | `poe2_entities` (`9 225` векторов, `Recall@15 = 0.938`, `15 мс`) + **`poe2_build_states`** (чекпоинты билдов) + **`poe2_repair_patterns`** (паттерны починки и самообучение FSM), графы `NetworkX`, `poe2-mechanics-mcp` (`MechanicsService`, `LedgerAndHypothesisService`). |
+| **Фаза 3** — Headless PoB2 + MCP | ✅ Готово | Модульный JSON-RPC воркер (`engine/lua/rpc/`), пул воркеров `PoB2WorkerPool`, `pob2-engine-mcp` (`EngineService`), дельта-ответы, параллельный `sweep_candidates`, экспорт в Windows PoB2. |
+| **Фаза 4** — Глубокий синтез и реализм | ✅ Готово | `validate_skills`, `GearRealismAuditor` + `AffixCatalog` (без 6×T1 миррор-рарок), руны/аноинты/джевелы/фласки/чармы, `PassiveTreeAdvisor` (`audit_tree` с `0` dead-ends), `UniqueAdvisor` (`only_obtainable=True`), `extract_patterns`. |
+| **Фаза 5** — Фильтры NeverSink | ✅ Готово | `NeverSinkRepository`, `OverlayValidator`, `OverlayCompiler`, `BuildOverlayDrafter` — экономически безопасные аддитивные `.filter` поверх NeverSink с отчётом «Что добавлено / Что скрыто». |
+| **Фаза 7** — Senior OOP + Build State Machine | ✅ Готово | Все файлы `src/` и `engine/lua/` переведены на классы и разбиты строго `<= 1000` строк (макс. **669 строк**), реализован `BuildStateMachine` (`synthesize_build` MCP + `workbench synthesize` CLI) с возвратом на стадии, анти-зацикливанием и калибровкой с `poe.ninja`. |
 
 ---
 
-## Быстрый старт и ежедневный запуск
+## Быстрый вход (за 1 минуту)
 
 ### 1. Запуск фоновых сервисов
-1. **В Windows PowerShell** запустить сервер эмбеддингов на AMD RX 7800 XT (Vulkan, не тратит RAM WSL2):
+1. **Windows PowerShell** — сервер эмбеддингов на GPU (не тратит RAM WSL2):
    ```powershell
    .\scripts\start_llama_embeddings.ps1
    ```
-2. **В WSL2** убедиться, что контейнер Qdrant поднят, и проверить здоровье среды:
+2. **WSL2** — поднять Qdrant и проверить готовность всех систем:
    ```bash
    make up
    uv run workbench doctor
+   uv run workbench qdrant-stats
    ```
-   Ожидаемый результат: все 9 проверок `OK` (`Qdrant readyz 200`, `Embedding Server dim=1024`, свободная память WSL2).
+   Ожидаемый результат: `9/9 OK`, активны все 3 коллекции Qdrant (`poe2_entities`, `poe2_build_states`, `poe2_repair_patterns`).
 
-### 2. Подключение MCP в Antigravity IDE
-Скопируйте конфигурацию из [docs/antigravity_mcp_config.json](./docs/antigravity_mcp_config.json) в `~/.gemini/config/mcp_config.json`:
-- `poe2-mechanics` — поиск (Qdrant + FTS5), граф синергий, аудит «красных» модов, Steiner-планировщик дерева + Weapon Sets, патчноуты и `research_ledger`.
-- `pob2-engine` — изолированные пробы `probe_mechanic`, stateful-сессии `build_session` / `build_patch` (дельта-ответы), параллельный `sweep_candidates`, `compare_builds` и `inspect_breakdown`.
+### 2. Использование агента в новом чате (Antigravity / MCP)
+Подключите MCP из [docs/antigravity_mcp_config.json](./docs/antigravity_mcp_config.json) в `~/.gemini/config/mcp_config.json`. В новом чате агент автоматически подхватит [AGENTS.md](./AGENTS.md) и скилы в `.agents/skills/`.
 
-Проектные правила [AGENTS.md](./AGENTS.md) и скилы в `.agents/skills/` подхватываются Antigravity автоматически.
+Можно начать **двумя способами**:
+- **Стартовые вопросы (если идея ещё не оформлена):**
+  > *«Хочу собрать сильный билд в PoE2 через State Machine. Прочитай `docs/AGENT_QUICKSTART.md` и задай мне стартовые вопросы по параметрам.»*
+- **Сразу по готовому описанию:**
+  > *«Собери билд Warbringer Sunder на endgame: пол DPS 1M, цель 5–6M+, EHP >= 25k, Phys Max Hit >= 8k, веса 35/35/30, макс 3 актуальных уника без легаси, экспортируй в PoB2 и сделай отчёт с логом откатов.»*
 
 ---
 
-## Как пользоваться в повседневной работе
+## Параметризация сборки (`BuildTargets`)
 
-### Сценарий 1: Исследование новой механики (в чате Antigravity)
-Просто задайте вопрос на русском или английском — агент автоматически активирует скил `poe2-mechanic-research` и MCP-инструменты:
-- *«Найди неочевидные связки с Quarterstaff, заморозкой и защитой через Evasion + Energy Shield + Deflection»*
-- *«Проверь в `probe_mechanic`, как на `Ice Strike` скейлится `+50% Phys` против `+50% Cold` и `Gain as Extra`»*
-- *«Покажи все красные (неподдерживаемые PoB2) моды на униках с `Power Charge`»*
+| Параметр | `budget` | `comfort` | `endgame` (по умолч.) | Описание |
+|---|---:|---:|---:|---|
+| `min_full_dps` | `150k` | `500k` | **`1 000 000`** | Жёсткий минимальный пол Full DPS (`HARD_FAIL`) |
+| `target_full_dps` | `500k` | `2 000 000` | **`5 500 000`** | Целевой ориентир DPS (`5–6M+`, `SOFT_TARGET`) |
+| `min_ehp` / `target_ehp` | `15k` / `25k` | `20k` / `38k` | **`25k` / `50k`** | Пол и цель `Total EHP` |
+| `min_phys_max_hit` / `target` | `5.5k` / `8k` | `7k` / `11k` | **`8k` / `14k`** | Защита от физ-ваншотов |
+| `min_ele_max_hit` / `target` | `16k` / `24k` | `20k` / `35k` | **`25k` / `45k`** | Защита от элем-ваншотов |
+| `min_ele_res` / `min_chaos_res` | `75%` / `0%` | `75%` / `10%` | **`75%` / `20%`** | Кап стихийных и порог хаос-резиста |
+| `max_unique_items` | `2` | `3` | **`3`** | Лимит уников (баланс с реалистичными рарками) |
+| `require_obtainable_uniques` | `True` | `True` | **`True`** | Запрет `No longer obtainable` легаси-уников |
+| `triad_weights` | `35/35/30` | `35/35/30` | **`35/35/30`** | Веса `DPS / Defense / Comfort` (полностью настраиваются) |
+| `max_iterations` / `stagnation_limit` | `12` / `3` | `12` / `3` | **`12` / `3`** | Защита от зацикливания State Machine |
 
-### Сценарий 2: Сборка, сравнение с PoB-ссылками и настройка весов (Защита × ДПС × Удобство)
-- **Импорт любой ссылки PoB2 как опционального бенчмарка:** `build_session(action="load", xml_or_code="https://poe.ninja/poe2/pob/2835c")` + `build_session(action="extract_patterns")` (~374 токена) — помогает при начальном тюнинге без копирования чужих билдов 1-в-1.
-- **Контроль тегов и реалистичных рарок:** `build_session(action="validate_skills")` гарантирует 0 мёртвых саппортов/ошибок оружия (включая Weapon Set I/II); `build_session(action="audit_gear", stage="budget|comfort|endgame")` и `hypothesis_lab(action="suggest_affix")` гарантируют реалистичные крафт/трейд-вещи (никаких 6×T1 миррор-рарок!), руны, аноинты, джевелы, фласки и чармы.
-- **Переключаемый `hypothesis_lab` (см. [TUNING_ROADMAP.md](./TUNING_ROADMAP.md)):** включайте и выключайте экспериментальные советники независимо (`toggle_module`), ищите альтернативные защитные/комфортные ноды дерева (`tree_alternatives`) и тестируйте бюджетные, оптимальные и защитно-комфортные уники (`unique_candidates`).
-- **Настройка весов приоритета:** можно задать любые веса под свой стиль, например:
-  *«Установи веса триады: 50% ДПС, 30% защита, 20% удобство и целевой Full DPS 2 млн»* → сохраняется через `research_ledger(action="set_weights")` или передаётся напрямую в `compare_builds(triad_weights=...)`.
-- **Страница Configuration PoB2 + Quest Rewards + полное дерево:** агент интроспектирует все видимые настройки вкладки Configuration (`General`, `When in Combat`, `For Effective DPS`, `Skill Options`, `Enemy Stats`, `Quest Rewards`) через `build_session(action="get_config")`, применяет стандартизованные пресеты боссов (`pinnacle_boss` / `mapping`) и честные боевые флаги (только то, что билд реально генерирует), контролирует полный бюджет пассивок и включает все 17 Quest Rewards.
-- **Сравнение на равных:** `compare_builds` выводит `config_summary` каждого билда и предупреждает (`config_parity_warning`), если сравниваемые билды используют разные пресеты босса.
-- **Обратная связь после игры:** *«Сохрани в `comfort_feedback`: на боссах не хватает мана-сустейна, хочется меньше кнопок»* — сохраняется в SQLite и учитывается в следующих сборках.
+---
 
-### Сценарий 3: Билд-специфичный фильтр предметов (NeverSink Overlay)
-- **Основа — пресеты NeverSink:** вся экономика, валюта, уники и ценные базы для других классов остаются под управлением выбранного пресета NeverSink (`0-SOFT`..`6-UBER-PLUS-STRICT`); билд-оверлей по умолчанию добавляет только `Show`-подсветки и выдаёт явный отчёт **«Что добавлено / Что убрано»**.
-- **Синхронизация апстрима:** `filter_manager(action="sync")` или `uv run workbench filter-sync` — делает `git pull --ff-only` на `vendor/NeverSink-Filter-for-PoE2` и показывает diff `CHANGELOG.md`.
-- **Авто-генерация из билда:** `filter_manager(action="draft_from_build", build_xml_path="builds/YYYY-MM-DD/<Имя>/<Имя>_share_code.txt", stage="endgame", compile_after_draft=True, export_to_poe2=True)` — скил `poe2-filter-overlay` сначала уточняет у вас этап игры и пресет NeverSink, валидирует `BaseType`/`Class` по SQLite + NeverSink и выдаёт подробный отчёт изменений.
+## Пайплайн и циклы State Machine (`BuildStateMachine`)
 
-### Сценарий 4: CLI-команды (если нужно вручную из терминала)
-```bash
-uv run workbench doctor                                  # Проверка сервисов и RAM WSL2
-uv run workbench search "заморозка и смена оружия" -n 10 # Гибридный RU/EN поиск
-uv run workbench graph Evasion EnergyShield Deflection   # Граф синергий (боевые и защитные слои)
-uv run workbench audit                                   # Отчёт покрытия ModParser (красные моды)
-uv run workbench filter-sync                             # Обновить NeverSink + показать CHANGELOG
-uv run workbench filter-compile --from-build builds/2026-12-13/MyBuild/MyBuild_share_code.txt --stage endgame --export-win
-make eval                                                # Бенчмарк Recall@5/15, MRR, NDCG, latency
+```mermaid
+flowchart LR
+    A[INIT / CONCEPT] --> B[SKILLS]
+    B --> C[PASSIVE_TREE]
+    C --> D[GEAR & SELECTIVE UNIQUES]
+    D --> E[BUFFS & CONFIG]
+    E --> F{EVALUATE<br/>Triad + Hard Gates}
+    F -- "Все гейты и цели пройдены" --> Z[FINALIZE<br/>Best Snapshot + Qdrant + Export]
+    F -- "Провал метрики / инварианта" --> G[BACKTRACK<br/>Диагностика + Qdrant Repair Hints]
+    G -- "Лимит итераций / стагнация" --> Z
+    G -- "skill_invalid / dps" --> B
+    G -- "dead_ends / attr / ehp" --> C
+    G -- "legacy / res / mana / dps / ehp" --> D
+    G -- "spirit / regen / buttons" --> E
 ```
 
----
-
-## Как проверить экспортированный билд в десктопном Path of Building 2
-
-При вызове `build_session(action="export", to_windows_pob2=True)` артефакты сохраняются чисто:
-1. Локально (вне git) в датированный каталог: `builds/YYYY-MM-DD/<Имя>/` — хранит компактный `<Имя>_share_code.txt`, `<Имя>_scorecard.json` и сгенерированные файлы фильтра (`_overlay.yaml`, `.filter`), без лишних сырых `.xml`.
-2. Нативный `.xml` для десктопного **Path of Building 2** пишется напрямую в его папку: `C:\Users\qq\Documents\Path of Building (PoE2)\Builds\<Имя>.xml` (локальный `.xml` сохраняется только при явном флаге `save_local_xml=True`).
-
-### Способ 1 — открыть напрямую (1 клик)
-1. Запустите десктопный **Path of Building Community (PoE2)**.
-2. Нажмите **Manage Builds / Load** → выберите файл (например, `Test_Invoker_Frost_Balanced`).
-
-### Способ 2 — импорт через Share Code
-1. В PoB2 откройте **New → Import/Export Build**.
-2. В разделе **Import from code** вставьте выданный агентом `share_code` и нажмите **Import**.
-
-### Чек-лист проверки в PoB2 UI
-1. **Skills:** убедитесь, что выбран нужный `Main Skill` (например, `Ice Strike`), а Spirit-баффы (`Herald of Ice`, `Ghost Dance`, `Wind Dancer`, `Blink`) включены.
-2. **Calcs / Левая панель:** сверьте `Combined DPS`, `Full DPS`, `Total EHP`, `Phys / Ele / Chaos Max Hit`, `Fire / Cold / Lightning / Chaos Res`, `Spirit Unreserved` и `Str / Dex / Int` (нет ли красных нехваток атрибутов).
-3. **Tree:** проверьте, что все ноды дерева и асценданси корректно соединены со стартовой точкой класса (без «висящих» нод).
-4. **Configuration:** проверьте условия (`Enemy Frozen`, `Pinnacle Boss` и т.п.) и секцию `Custom Modifiers` — если там есть строки с пометкой `ESTIMATED`, они моделируют «красные» неподдерживаемые моды.
-5. **Items:** наведите на предметы и убедитесь, что известные красные строки совпадают с отчётом `unparsed_mods_sample`.
+- **Приоритет починок:** сначала устраняются структурные поломки (`INVALID_SKILLS`, `LEGACY_UNIQUE_EQUIPPED`, `TOO_MANY_UNIQUES`, `TREE_DEAD_ENDS`, `ATTR_DEFICIT`, `ELE_RES_UNCAP`, `MANA_UNSUSTAINABLE`, `UNREALISTIC_GEAR`), затем пробиваются полы (`DPS >= 1M`, `EHP`, `Max Hit`), затем идёт доводка по весам к `5–6M+` DPS.
+- **Greedy Rollback:** каждая правка тестируется в headless PoB2 и откатывается, если ухудшает `hard_fail_count` или роняет `Triad Score`.
+- **Qdrant-память:** успешные ремонты автоматически дописываются в `poe2_repair_patterns`, а финальные состояния — в `poe2_build_states`.
+- Подробная таблица маршрутизации стадий и все детали реализации: **[docs/BUILD_PIPELINE.md](./docs/BUILD_PIPELINE.md)**.
 
 ---
 
-## Обновление после патча Path of Exile 2 или PoB2
+## Ожидаемый результат работы
+
+После прогона через `synthesize_build` (MCP) или `workbench synthesize` (CLI) вы получаете:
+1. **Итоговую карточку метрик** (на стандарте `pinnacle_boss`, lvl 82, `-60` res penalty): `Status`, `Triad Score`, `Full DPS / Combined DPS`, `Total EHP`, `Phys / Ele / Chaos Max Hit`, резисты, `Mana Net Sustain`, `Net Life Regen`, `Spirit Unreserved`, число уников (`<= 3`, `0` легаси).
+2. **Разбор архитектуры защиты + честные оговорки по EHP** (Pool, Avoidance, Mitigation, Recovery + ограничения сырого EHP против ваншотов, больших физ-слэмов и DoT).
+3. **Таблицу переходов State Machine** — на какие стадии был выполнен откат, какие правки приняты/отклонены и какие подсказки из Qdrant использовались.
+4. **Артефакты экспорта:**
+   - `builds/YYYY-MM-DD/<Имя>/<Имя>_share_code.txt` и `<Имя>_scorecard.json` (+ опциональный Markdown-отчёт).
+   - Нативный `.xml` напрямую в `C:\Users\qq\Documents\Path of Building (PoE2)\Builds\<Имя>.xml` (при `to_windows_pob2=True`).
+   - По запросу — экономически безопасный лут-фильтр NeverSink `.filter` с отчётом «Что добавлено / Что скрыто».
+
+---
+
+## Основные CLI-команды
 
 ```bash
-uv run workbench sync --pull                                    # 1. git pull PoB2 + NeverSink -> LuaJIT ETL -> SQLite + patch diff
-uv run workbench index-qdrant                                   # 2. Инкрементальное обновление векторов (только изменившиеся хеши)
-uv run workbench patch-notes <URL_или_файл> --version 0.x.y     # 3. Инжест патчноутов -> алерты PENDING_IN_POB2 + пометка stale заметок
-make eval                                                       # 4. Контроль качества поиска и RAM WSL2
-```
+# Проверка среды и коллекций Qdrant
+uv run workbench doctor
+uv run workbench qdrant-stats
 
----
+# Обновление после патча PoE2 / PoB2 / NeverSink
+uv run workbench sync --pull
+uv run workbench index-qdrant --all-collections
+uv run workbench patch-notes <URL_или_файл> --version 0.x.y
 
-## Разработка и тесты
+# Запуск State Machine синтеза билда (warbringer_sunder_slam | invoker_ice_strike | deadeye_lightning_arrow)
+uv run workbench synthesize warbringer_sunder_slam --stage endgame --min-dps 1000000 --target-dps 5500000 --export --report-out builds/warbringer.md
+uv run workbench synthesize deadeye_lightning_arrow --stage endgame --poeninja-url https://poe.ninja/poe2/pob/2835c --export
 
-```bash
-make check                                      # ruff check + pytest
-uv run python scripts/run_pilot_probes.py       # Живые 5 пилотных проб + параллельный sweep в headless PoB2
+# Поиск, граф синергий, аудит красных модов, фильтры NeverSink
+uv run workbench search "заморозка и смена оружия" -n 10
+uv run workbench graph Evasion EnergyShield Deflection
+uv run workbench audit
+uv run workbench filter-sync
+uv run workbench filter-compile --from-build builds/2026-12-17/Warbringer_Sunder_FSM/Warbringer_Sunder_FSM_share_code.txt --stage endgame --export-win
+
+# Контроль качества (линтер, 37 тестов включая проверку <=1000 строк, eval поиска)
+make check
+make eval
 ```

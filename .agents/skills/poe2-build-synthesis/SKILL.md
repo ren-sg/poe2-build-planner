@@ -2,58 +2,72 @@
 name: poe2-build-synthesis
 description: >-
   Synthesize, optimize, and benchmark Path of Exile 2 builds from first principles
-  using poe2-mechanics-mcp and pob2-engine-mcp. Enforces native skill/weapon tag
-  validation, realistic non-mirror rare gear & crafting (Runes/Soul Cores/Anoints/
-  Jewels/Flasks/Charms), honest PoB2 Configuration Tab & Quest Rewards, buff/debuff
-  kits, toggleable Hypothesis Lab experiments (alternative tree nodes & budget/utility/
-  optimal uniques), configurable Defense × DPS × Comfort triad weights, 3-stage
-  Progression Curve (Budget -> Comfort Breakpoint -> Optimal Endgame), timestamped
-  builds/ export, and matching NeverSink filter overlays.
+  using BuildStateMachine (with stage backtracking & greedy rollback), poe2-mechanics-mcp,
+  pob2-engine-mcp, and 3 Qdrant collections (poe2_entities, poe2_build_states, poe2_repair_patterns).
+  Enforces current-league non-legacy unique filtering (max 2-3 uniques), native skill/weapon tag
+  validation, realistic non-mirror rare gear, honest PoB2 Configuration & 17 Quest Rewards,
+  configurable Defense × DPS × Comfort triad weights, 3-stage Progression Curve, PoB2 export,
+  and matching NeverSink filter overlays.
 ---
 
-# PoE2 First-Principles Build Synthesis Runbook
+# PoE2 First-Principles Build Synthesis Runbook (State Machine Pipeline)
 
-## Rules & Invariants
-- Optimize the **configurable Defense × DPS × Comfort Triad** (load saved weights from `research_ledger(action="get_comfort_profile")` or accept custom `triad_weights` from the user).
-- Always evaluate offence by **`Full DPS`** (configure `include_in_full_dps=true` and realistic `count` / `skill_part` for multi-hit/combo skills like `Tempest Bell`, `Lightning Rod`, etc.).
-- **Zero Dead Supports / Weapon Mismatches:** ALWAYS run `build_session(action="validate_skills", session_id=...)` after editing skills or weapons (including Weapon Set I / II splits). Never leave incompatible supports or wrong-weapon skills in a build.
-- **Realistic Achievable Gear Only (No Mirror 6×T1 PoB-Warrior Rares):**
-  - Use `hypothesis_lab(action="suggest_affix", query=..., stage=..., slot=...)` to pull real SQLite PoE2 affix tiers & mid-tier rolls instead of inventing numbers.
-  - ALWAYS run `build_session(action="audit_gear", session_id=..., stage=...)`:
-    - `budget`: 3–4 mods per rare (T4–T6, 35–60% rolls, 0×T1), 1–2 two-mod jewels, basic runes, flasks + charms.
-    - `comfort`: 4–5 mods per rare (T2–T4, max 1×T1, 45–70% rolls), 20% quality on weapon/body, solid runes/soul cores, mid Amulet Anoint, 2–3 three-mod jewels, flasks + charms.
-    - `endgame`: 5–6 mods per rare (T1–T3 mix, **hard cap max 2×T1**, 55–80% rolls), Soul Cores / top runes, BiS Anoint, 3–4 strong jewels, optional realistic single corruption, flasks + charms.
-- **Full PoB2 Configuration Tab & Buff/Debuff Kit:**
-  - Always inspect visible options via `build_session(action="get_config", session_id=...)` and standardize boss parity via `preset="pinnacle_boss"` (or `"mapping"` for clear).
-  - Include a real, honest **buff/debuff kit** (Curse, Mark, Exposure, Wither, Armour Break, Charge generation, or Weapon Set II debuff caster) within the 1–4 active-button budget — enable ONLY combat checkboxes the build provably maintains!
-- **Full Passive Tree + 17 Quest Rewards:**
-  - Allocate full passive budget (`level - 1 + 24`, up to 123 at lvl 100; `unspent_passive_points <= 10`) + 8/8 Ascendancy points.
-  - Apply `{"op": "set_quest_rewards", "preset": "endgame_balanced", "choices": {...}}` so all 17 permanent Act 1–4 & Interlude rewards are active.
-- **Toggleable Hypothesis Lab (`hypothesis_lab`):**
-  - Respect enabled flags (`list_modules`). When enabled, run `tree_alternatives` (nearby 1–5 pt defense/comfort/sustain pivots + anoints) and `unique_candidates` (test budget enablers, optimal uniques, AND defense/comfort-boosting off-meta uniques via `sweep_candidates`!).
-- **Red-Mod Honesty:** audit `audit_unsupported_mods` + `unparsed_mod_count`; tag any Custom Mod workaround `ESTIMATED`.
+> Detailed architecture & routing tables: [docs/AGENT_QUICKSTART.md](../../../docs/AGENT_QUICKSTART.md) and [docs/BUILD_PIPELINE.md](../../../docs/BUILD_PIPELINE.md).
 
-## Steps
+## Step 0 — Agent Entry Mode (Intake Questions vs Direct Brief)
+1. **Preflight (always fast, zero raw vendor reads):**
+   - `workbench_status()`
+   - `research_ledger(action="get_comfort_profile")` + `hypothesis_lab(action="list_modules")`
+   - `research_ledger(action="list", limit=10)`
+2. **Choose Entry Mode:**
+   - **Open-ended request** (e.g., *"собери билд"*, *"хочу Монка"*): ask **ONE compact batch of 5 intake questions** (archetype/skill, target stage `budget|comfort|endgame` or 3-stage curve, Triad weights + DPS/EHP goals, unique/league policy, optional `poe.ninja` URL & NeverSink filter).
+   - **Explicit brief** (user already specified class/skill/goals): map directly to `BuildTargets` + blueprint parameters, state defaults briefly, and begin synthesis immediately.
 
-1. **Load Preferences, Active Hypotheses & Optional Calibration:**
-   - Call `research_ledger(action="get_comfort_profile")` and `hypothesis_lab(action="list_modules")`.
-   - Check `research_ledger(action="list")` for already-verified mechanics, gear patterns, and buff/debuff kits to avoid duplicate work.
-   - Optionally (when tuning or calibrating against a user-provided benchmark URL), load via `build_session(action="load", xml_or_code="<url>")`, inspect `extract_patterns` + `get_config(only_non_default=True)`, and save only compact distilled insights (`<= 900 chars`) into `research_ledger(category="poeninja_insight")`.
+## Hard Guardrails & Weighted Targets (`BuildTargets`)
+- **Stage Guardrails (defaults):**
+  - `budget`: `min_full_dps >= 150k` (target `500k`), `EHP >= 15k`, `Phys Max Hit >= 5.5k`, `max_unique_items <= 2`, `Chaos Res >= 0%`.
+  - `comfort`: `min_full_dps >= 500k` (target `2M`), `EHP >= 20k`, `Phys Max Hit >= 7k`, `max_unique_items <= 3`, `Chaos Res >= 10%`.
+  - `endgame`: **`min_full_dps >= 1M` (target `5–6M+`)**, `EHP >= 25k` (target `50k`), `Phys Max Hit >= 8k` (target `14k`), `Ele Max Hit >= 25k`, `max_unique_items <= 3`, `Chaos Res >= 20%`, `min_triad_score >= 78`.
+- **Non-Legacy / Current-League Uniques Only:**
+  - Always pass `only_obtainable=True` to `search_entities` and `hypothesis_lab(action="unique_candidates")` (optionally `league="..."`).
+  - Never equip `"No longer obtainable"` legacy uniques (`The Deepest Tower`, `Infernoclasp`, `Wylund's Stake`, etc.) and never exceed `max_unique_items`.
+- **Zero Dead Supports / Weapon Mismatches:** ALWAYS pass `build_session(action="validate_skills")` (`valid: true`, 0 issues).
+- **Realistic Non-Mirror Gear:** Use `hypothesis_lab(action="suggest_affix", stage=..., slot=...)` and ALWAYS pass `build_session(action="audit_gear", stage=...)` (no 6×T1 mirror rares, respect stage chase-mod caps, include Quality, Runes/Soul Cores, Anoint, Jewels, Flasks, Charms).
+- **Playability & Tree Invariants:**
+  - `hypothesis_lab(action="audit_tree", allocated_node_ids=...)` → `dead_end_points == 0`.
+  - Boss-viable Mana (`mana_regen + mana_leech >= mana_cost_per_sec` or Blood Magic/Lifetap), `NetLifeRegen >= 0`, `AoE >= 1.4m`, `1–4` active buttons (single Weapon Set I unless `weapon_swap_combos` is enabled), `Spirit Unreserved >= 0`, all 17 Quest Rewards, honest `pinnacle_boss` Configuration.
+- **Red-Mod Honesty:** Check `audit_unsupported_mods` + `unparsed_mod_count`; tag any Custom Mod approximation `ESTIMATED`.
 
-2. **Plan Passive Tree, Jewel Sockets & Alternative Pivots:**
-   - Use `tree_plan(action="steiner")` / `weapon_set_split` to route keystones, defensive notables, offensive scaling wheels, AND 2–4 Jewel Sockets up to the full passive budget.
-   - Call `hypothesis_lab(action="tree_alternatives", allocated_node_ids=..., goals=["stun_ailment", "phys_mitigation", "mana_spirit", "comfort_mobility"])` to identify 1–5 pt defense/comfort swap options and Amulet Anoint candidates.
+## State Machine Execution Pipeline (`INIT → ... → EVALUATE ⇄ BACKTRACK → FINALIZE`)
 
-3. **Assemble Gear, Runes, Anoint, Jewels, Flasks/Charms & Skills:**
-   - Create session (`build_session(action="create")`), apply `set_quest_rewards`, allocate tree, socket Jewels (`equip_jewel`), equip realistic gear (`quality`, `sockets`, `runes`, `anoint`, `corrupted`) + Flasks + Charms + Weapon Swap if used, and configure 1–4 active skills + passive Spirit buffs + buff/debuff kit.
-   - Run `validate_skills` (must be `valid: true`, 0 issues!) and `audit_gear(stage=...)` (must have realistic rolls, 0 mirror-gear violations!).
-   - Inspect `get_config` and set honest combat flags + `preset="pinnacle_boss"`.
+### Fast Path (Preset Archetypes)
+Call `synthesize_build(...)` on `pob2-engine-mcp` (supports `warbringer_sunder_slam`, `invoker_ice_strike`, `deadeye_lightning_arrow`, custom `BuildTargets` overrides, `poeninja_reference_url`, and automatic Qdrant `poe2_build_states` + `poe2_repair_patterns` memory).
 
-4. **Experiment with Uniques & Parallel Sweeps:**
-   - Query `hypothesis_lab(action="unique_candidates", focus="defense"|"comfort"|"budget_enabler"|"offense_synergy")` to surface budget, optimal, and defense/comfort utility uniques.
-   - Run `sweep_candidates` in parallel across supports, uniques, notables, and anoints — evaluating BOTH `Full DPS` AND Defense/Comfort deltas (never pick pure DPS if it tanks EHP/Comfort).
-
-5. **Compare 3-Stage Progression Curve & Export:**
-   - Compare **Budget → Comfort Breakpoint → Optimal Endgame** via `compare_builds(session_ids=[...], triad_weights=..., include_audits=True, stage=...)` (verify zero `config_parity_warning`, `skills_valid: true`, and realistic gear scores).
-   - Present concrete examples per stage: gear/runes/anoint/jewels/flasks/charms, 1–4 active skill + debuff kit, Spirit budget, defensive layers, tested unique alternatives, and swappable defense/comfort passive nodes.
-   - Export via `build_session(action="export", session_id=..., to_windows_pob2=True)` (saves to `builds/YYYY-MM-DD/<slug>/` + Windows PoB2 Builds folder) and optionally generate matching NeverSink `.filter` via `poe2-filter-overlay`.
+### Custom Build Path (Manual FSM Loop via MCP Tools)
+1. **CONCEPT & CALIBRATION:**
+   - Query `search_entities(..., only_obtainable=True)` + `query_mechanics_graph(action="synergies", concepts=[...])` + `audit_unsupported_mods(...)`.
+   - Optionally load a `poe.ninja` reference (`build_session(action="load")`, `extract_patterns`) and distill compact insights (`<= 900 chars`) into `research_ledger(category="poeninja_insight")`.
+2. **SKILLS:**
+   - `build_session(action="create")` with `set_quest_rewards(preset="endgame_balanced")` + `set_config(preset="pinnacle_boss")`.
+   - Add main skill (`include_in_full_dps=True`) + combo/secondary skills (realistic `count`) → verify `validate_skills` → rank supports with `sweep_candidates(category="support", metric="offence.full_dps")`.
+3. **PASSIVE_TREE:**
+   - Route keystones, scaling/defensive notables, 2–4 Jewel Sockets, and 8/8 Ascendancy via `tree_plan(action="steiner")`.
+   - Verify `hypothesis_lab(action="audit_tree")` (`dead_end_points == 0`) and discover 1–5 pt pivots/anoints via `hypothesis_lab(action="tree_alternatives")`.
+4. **GEAR & SELECTIVE UNIQUES:**
+   - Equip SQLite-realistic rares + runes/soul cores + anoint + jewels + flasks/charms.
+   - Discover obtainable uniques via `hypothesis_lab(action="unique_candidates", only_obtainable=True, focus=...)` and benchmark with `sweep_candidates(category="unique")` keeping `uniques <= max_unique_items`.
+   - Verify `build_session(action="audit_gear", stage=...)`.
+5. **BUFFS_CONFIG:**
+   - Add Spirit buffs & debuff kit (Curse/Mark/Exposure) on Weapon Set I (`1–4` active buttons) and verify honest combat flags via `build_session(action="get_config", only_non_default=True)`.
+6. **EVALUATE ⇄ BACKTRACK Loop (Never Loop Infinitely):**
+   - Run `compare_builds(session_ids=[...], triad_weights=..., include_audits=True, stage=...)`.
+   - If ANY hard gate or weighted target fails, route back to the responsible stage:
+     - `INVALID_SKILLS` / support DPS gap → **`SKILLS`**
+     - `TREE_DEAD_ENDS` / `ATTR_DEFICIT` / notable pivots → **`PASSIVE_TREE`**
+     - `LEGACY_UNIQUE` / `TOO_MANY_UNIQUES` / `ELE_RES` / `CHAOS_RES` / `MANA` / `UNREALISTIC_GEAR` / weapon DPS / EHP / Phys Max Hit → **`GEAR`**
+     - `SPIRIT_DEFICIT` / `NEGATIVE_LIFE_REGEN` / `TOO_MANY_BUTTONS` / debuff kit → **`BUFFS_CONFIG`**
+   - Revert any mutation that worsens hard fails or crashes Triad score (greedy checkpoint guard). Stop once converged or after hitting the retry budget (`max_iterations` / `stagnation_limit`), restoring the globally best snapshot.
+7. **FINALIZE & DELIVER:**
+   - Benchmark **2–3 alternative main attack skill gems** (DPS vs AoE/comfort).
+   - Present: **Card of Metrics**, **Defense Architecture + EHP Caveats**, **FSM Transition / Backtracking Table**, **3-Stage Progression Curve**, **Alternative Main Skills & Tree/Unique Swaps**, **Red-Mod Audit**.
+   - Export via `build_session(action="export", session_id=..., to_windows_pob2=True)` (`builds/YYYY-MM-DD/<slug>/` + Windows PoB2 XML) and optionally compile matching NeverSink `.filter` via `poe2-filter-overlay`.

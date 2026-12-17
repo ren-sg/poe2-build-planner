@@ -18,7 +18,7 @@ hypothesis_lab(action="toggle_module", module_name="unique_experiments", enabled
 | `unique_experiments` | ON | Поиск и A/B-тест бюджетных, оптимальных и защитно-комфортных уников (включая красные моды). |
 | `gear_realism_guard` | ON | Контроль реалистичности рарных вещей и джевелов по тирам SQLite (защита от 6×T1 PoB-воинов). |
 | `poeninja_calibration` | ON | Опциональный разбор паттернов `poe.ninja` на этапе калибровки (`extract_patterns` < 600 токенов). |
-| `weapon_swap_combos` | ON | Эксперименты со вторым набором оружия (`Weapon Set II`) под проклятия/метки/Exposure/босс-сетап. |
+| `weapon_swap_combos` | **OFF (opt-in)** | Отключено по фидбэку пользователя (переключение Weapon Set неудобно). Включать только вручную при явном запросе. |
 
 ---
 
@@ -47,10 +47,11 @@ hypothesis_lab(action="toggle_module", module_name="unique_experiments", enabled
 - [ ] **v3 — Аудит честности Configuration Tab:** авто-детектор «накрученных» галочек (проверять, что `usePowerCharges`, `conditionEnemyShocked`, `multiplierRage` и т.п. имеют реальный источник в скиллах/дереве/предметах).
 - [ ] **v4 — Чармы и фласки под конкретные угрозы:** стандартизованные пресеты `Charm 1..3` (Freeze / Stun / Chaos / Bleed / Poison) и сустейн-фласок для маппинга и пинакл-боссов.
 
-## Трек 4 — Нестандартные связки скиллов, проверка тегов и Weapon Set II (`weapon_swap_combos`)
-- [x] **v1 (Deep Phase 4):** Нативная проверка `validate_skills` через `calcLib.canGrantedEffectSupportActiveSkill` + проверка `weaponTypes` для Weapon Set I/II; поля `set1`, `set2`, `skill_part`, `count` в `rpc_worker.lua`.
-- [ ] **v2 — Авто-генератор кросс-оружейных Weapon Set II сетапов:** например, основной Weapon Set I (Quarterstaff/Bow/Spear) + Weapon Set II (Chiming Staff / Wand+Focus с `+Level of Spell/Curse Skills` + отдельные ноды дерева Weapon Set II на длительность проклятий / величину Exposure / крит-триггеры).
-- [ ] **v3 — Нестандартные саппорты и мета-триггеры:** систематический свип неочевидных саппортов (utility, ailment buildup, Pin, Electrocute, Blind, Armour Break, Cast on Freeze / Cast on Crit / Cast on Shock / Blasphemy) с проверкой бюджета Spirit.
+## Трек 4 — Нестандартные связки скиллов, проверка тегов и мета-триггеры (Single Weapon Set I)
+> *Фидбэк пользователя:* переключение `Weapon Set` неудобно в геймплее — по умолчанию `weapon_swap_combos = OFF` и `avoid_weapon_swap = True` в Comfort Profile (всё должно работать на одном Weapon Set I без свапа оружия).
+- [x] **v1 (Deep Phase 4):** Нативная проверка `validate_skills` через `calcLib.canGrantedEffectSupportActiveSkill` + проверка `weaponTypes`; штраф в Comfort Score (`clunk_penalty`) и инвариант `no_weapon_swap` при случайном использовании Weapon Set II.
+- [ ] **v2 — Нестандартные саппорты и мета-триггеры на одном Weapon Set I:** систематический свип неочевидных саппортов (utility, ailment buildup, Pin, Electrocute, Blind, Armour Break, Cast on Freeze / Cast on Crit / Cast on Shock / Blasphemy) с проверкой бюджета Spirit — без переключения оружия.
+- [ ] **v3 (только opt-in, если когда-либо понадобится):** `weapon_swap_combos` остаётся в движке выключенным по умолчанию.
 
 ## Трек 5 — Альтернативные ноды дерева, защита от механик и баланс Защита × ДПС × Удобство (`tree_alternatives`)
 - [x] **v1 (Deep Phase 4):** Multi-source BFS советник `find_alternative_nodes` (1–5 поинтов от текущего дерева + Аноинты) по 6 целям (`stun_ailment`, `phys_mitigation`, `chaos_dot`, `mana_spirit`, `comfort_mobility`, `offense_pivot`).

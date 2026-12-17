@@ -1,5 +1,5 @@
-"""SQLite database connection and schema management."""
+"""SQLite database schema & connection helpers."""
 
-from poe2_workbench.db.schema import connect_db, ensure_schema
+from poe2_workbench.db.schema import SCHEMA_VERSION, WorkbenchDatabase, connect_db, ensure_schema
 
-__all__ = ["connect_db", "ensure_schema"]
+__all__ = ["SCHEMA_VERSION", "WorkbenchDatabase", "connect_db", "ensure_schema"]

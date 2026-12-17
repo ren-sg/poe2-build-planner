@@ -1,0 +1,206 @@
+"""OOP service backing pob2-engine-mcp (sessions, sweeps, probes, and BuildStateMachine synthesis)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from poe2_workbench.config import Settings, get_settings
+from poe2_workbench.engine.sessions import BuildSessionManager, compute_scorecard_delta
+from poe2_workbench.engine.worker_pool import PoB2WorkerPool
+from poe2_workbench.search.collections import QdrantKnowledgeStore
+from poe2_workbench.synthesis.archetypes import ArchetypeCatalog
+from poe2_workbench.synthesis.models import BuildTargets
+from poe2_workbench.synthesis.state_machine import BuildStateMachine
+
+
+class EngineService:
+    """Stateful OOP service managing PoB2 LuaJIT workers, sessions, and BuildStateMachine runs."""
+
+    def __init__(self, settings: Settings | None = None) -> None:
+        self._settings = settings
+        self._manager: BuildSessionManager | None = None
+        self._knowledge_store: QdrantKnowledgeStore | None = None
+
+    @property
+    def cfg(self) -> Settings:
+        return self._settings or get_settings()
+
+    def get_manager(self) -> BuildSessionManager:
+        if self._manager is None:
+            cfg = self.cfg
+            pool = PoB2WorkerPool(settings=cfg)
+            self._manager = BuildSessionManager(pool=pool, settings=cfg)
+        return self._manager
+
+    def get_knowledge_store(self) -> QdrantKnowledgeStore:
+        if self._knowledge_store is None:
+            self._knowledge_store = QdrantKnowledgeStore(settings=self.cfg)
+        return self._knowledge_store
+
+    def probe_mechanic(
+        self,
+        setup_ops: list[dict[str, Any]],
+        cases: list[dict[str, Any]],
+        inspect_stats: list[str] | None = None,
+    ) -> dict[str, Any]:
+        mgr = self.get_manager()
+        raw = mgr.pool.call(
+            "probe_mechanic",
+            {"setup_ops": setup_ops, "cases": cases, "inspect_stats": inspect_stats or []},
+        )
+        base_sc = raw["baseline"]["scorecard"]
+        compact_cases = []
+        for c in raw.get("cases") or []:
+            entry: dict[str, Any] = {
+                "label": c["label"],
+                "delta_vs_baseline": compute_scorecard_delta(base_sc, c["scorecard"]),
+                "combined_dps": c["scorecard"]["offence"]["combined_dps"],
+                "total_ehp": c["scorecard"]["defence"]["total_ehp"],
+                "spirit_unreserved": c["scorecard"]["resources"]["spirit_unreserved"],
+                "unparsed_mod_count": c["scorecard"]["unparsed_mod_count"],
+            }
+            if c.get("breakdowns"):
+                entry["breakdowns"] = c["breakdowns"]
+            compact_cases.append(entry)
+
+        out: dict[str, Any] = {"baseline": base_sc, "cases": compact_cases}
+        if raw["baseline"].get("breakdowns"):
+            out["baseline_breakdowns"] = raw["baseline"]["breakdowns"]
+        return out
+
+    def build_session(
+        self,
+        *,
+        action: str,
+        session_id: str | None = None,
+        name: str = "WorkbenchBuild",
+        level: int = 80,
+        class_name: str | None = None,
+        ascendancy_name: str | None = None,
+        ops: list[dict[str, Any]] | None = None,
+        xml_or_code: str | None = None,
+        to_windows_pob2: bool = False,
+        filename: str | None = None,
+        include_share_code: bool = True,
+        save_local_xml: bool = False,
+        only_shown: bool = True,
+        only_non_default: bool = False,
+        sections: list[str] | None = None,
+        stage: str = "comfort",
+        include_allocated_ids: bool = False,
+    ) -> dict[str, Any]:
+        mgr = self.get_manager()
+        if action == "create":
+            sess = mgr.create(
+                name=name, level=level, class_name=class_name,
+                ascendancy_name=ascendancy_name, ops=ops, session_id=session_id,
+            )
+            return {"session_id": sess.session_id, "name": sess.name, "scorecard": sess.scorecard}
+        if action == "load":
+            if not xml_or_code:
+                return {"error": "Provide `xml_or_code` (PoB2 XML, share code, or URL like https://poe.ninja/poe2/pob/... or https://pobb.in/...)"}
+            sess = mgr.load(xml_or_code=xml_or_code, name=name, session_id=session_id)
+            return {"session_id": sess.session_id, "name": sess.name, "scorecard": sess.scorecard}
+        if action == "list_quest_rewards":
+            return mgr.pool.call("list_quest_rewards", {})
+        if action == "get_config":
+            if not session_id:
+                return {"error": "Provide `session_id` to inspect Configuration Tab options"}
+            return mgr.get_config(session_id, only_shown=only_shown, only_non_default=only_non_default, sections=sections)
+        if action == "validate_skills":
+            if not session_id:
+                return {"error": "Provide `session_id` to validate skill tags and weapon compatibility"}
+            return mgr.validate_skills(session_id)
+        if action == "extract_patterns":
+            if not session_id:
+                return {"error": "Provide `session_id` to extract compact build patterns"}
+            return mgr.extract_patterns(session_id, include_allocated_ids=include_allocated_ids)
+        if action == "audit_gear":
+            if not session_id:
+                return {"error": "Provide `session_id` to audit rare gear realism"}
+            return mgr.audit_gear(session_id, stage=stage)
+        if action == "clone":
+            if not session_id:
+                return {"error": "Provide `session_id` to clone"}
+            cloned = mgr.clone(session_id, new_name=name if name != "WorkbenchBuild" else None)
+            return {"session_id": cloned.session_id, "name": cloned.name}
+        if action == "export":
+            if not session_id:
+                return {"error": "Provide `session_id` to export"}
+            return mgr.export(
+                session_id, to_windows_pob2=to_windows_pob2, filename=filename,
+                include_share_code=include_share_code, save_local_xml=save_local_xml,
+            )
+        if action == "list":
+            return {
+                "sessions": [
+                    {
+                        "session_id": s.session_id,
+                        "name": s.name,
+                        "class": s.scorecard["character"]["class_name"],
+                        "main_skill": s.scorecard["character"]["main_skill"],
+                        "combined_dps": s.scorecard["offence"]["combined_dps"],
+                        "total_ehp": s.scorecard["defence"]["total_ehp"],
+                    }
+                    for s in mgr.sessions.values()
+                ]
+            }
+        if action == "close":
+            if not session_id:
+                return {"error": "Provide `session_id` to close"}
+            return {"closed": mgr.close_session(session_id), "session_id": session_id}
+        return {
+            "error": (
+                f"Unknown action {action!r}. Use create, load, clone, get_config, list_quest_rewards, "
+                "validate_skills, extract_patterns, audit_gear, export, list, or close."
+            )
+        }
+
+    def synthesize_build(
+        self,
+        *,
+        archetype: str = "invoker_ice_strike",
+        stage: str = "endgame",
+        min_full_dps: float | None = None,
+        target_full_dps: float | None = None,
+        min_ehp: float | None = None,
+        min_phys_max_hit: float | None = None,
+        max_unique_items: int | None = None,
+        triad_weights: dict[str, float] | None = None,
+        poeninja_reference_url: str | None = None,
+        max_iterations: int = 12,
+        export_build: bool = False,
+        to_windows_pob2: bool = False,
+    ) -> dict[str, Any]:
+        """Run the backtracking BuildStateMachine for a PoE2 archetype with weighted DPS/Defense/EHP guardrails."""
+        mgr = self.get_manager()
+        bp = ArchetypeCatalog.get(archetype)
+        if poeninja_reference_url:
+            try:
+                bp.benchmark = ArchetypeCatalog.calibrate_from_poeninja(mgr, poeninja_reference_url)
+            except Exception as exc:
+                bp.notes = f"{bp.notes} | poe.ninja calibration skipped: {exc}"
+
+        overrides: dict[str, Any] = {}
+        if min_full_dps is not None:
+            overrides["min_full_dps"] = min_full_dps
+        if target_full_dps is not None:
+            overrides["target_full_dps"] = target_full_dps
+        if min_ehp is not None:
+            overrides["min_ehp"] = min_ehp
+        if min_phys_max_hit is not None:
+            overrides["min_phys_max_hit"] = min_phys_max_hit
+        if max_unique_items is not None:
+            overrides["max_unique_items"] = max_unique_items
+        if triad_weights is not None:
+            overrides["triad_weights"] = triad_weights
+
+        targets = BuildTargets.for_stage(stage, **overrides)
+        fsm = BuildStateMachine(
+            mgr,
+            db_path=self.cfg.sqlite_path,
+            knowledge_store=self.get_knowledge_store(),
+            max_iterations=max_iterations,
+        )
+        res = fsm.run(bp, targets=targets, export_build=export_build, to_windows_pob2=to_windows_pob2)
+        return res.to_compact_dict()

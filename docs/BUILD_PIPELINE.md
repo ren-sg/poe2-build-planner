@@ -130,7 +130,15 @@ stateDiagram-v2
 |---|---|---|---|
 | `poe2_entities` | `EntityVectorIndexer` (SQLite `embed_eligible=1`) | `entity_type`, `slot`, `support_status`, `tags`, `league`, `is_obtainable` | Гибридный RU/EN поиск механик, скиллов, нотаблов и актуальных уников (`Recall@15 = 0.938`, ~15 мс). |
 | `poe2_build_states` | `BuildStateMachine.FINALIZE` | `run_id`, `archetype`, `stage`, `stage_preset`, `class_name`, `passed_hard_gates`, `triad_score`, `full_dps` | Семантический кэш успешных состояний и чекпоинтов билдов для быстрого warm-start и сравнения. |
-| `poe2_repair_patterns` | Сид-паттерны + автообучение при каждом успешном бэктреке FSM | `deficit_kind`, `target_stage`, `archetype`, `source`, `tags` | Семантический советник для `StageRepairEngine`: подсказывает самые результативные фиксы по симптому и классу. |
+| `poe2_repair_patterns` | Сид-паттерны + in-place автообучение при каждом успешном бэктреке FSM (`pob2_commit`, `usage_count`) | `deficit_kind`, `target_stage`, `archetype`, `source`, `tags` | Семантический советник для `StageRepairEngine` с защитой от «эхо-камеры удобных механик» (см. ниже). |
+
+### Защита от «ловушки удобных механик» (Exploration vs Exploitation)
+1. **Детерминированное in-place обновление (`upsert_repair_pattern`):** `BuildStateMachine` формирует детерминированный `pattern_id = learned:{archetype}:{stage}:{code}:{sha1(desc)[:8]}` и записывает текущий `pob2_commit`. Повторно подтверждённая механика **обновляет** существующую точку (инкрементируя `usage_count` и `updated_at`), а не засоряет коллекцию копиями.
+2. **Novelty Decay + дедупликация (`query_repair_patterns(..., diversify=True)`):**
+   - Одинаковые `action_summary` дедуплицируются.
+   - Итоговый ранг считается как `adjusted_score = similarity × (1 / (1 + 0.15 × usage_count)) × freshness_mult`. Часто используемые «костыли» постепенно теряют приоритет, освобождая место свежим и недоисследованным решениям.
+3. **Устаревание патчей (`pob2_commit` freshness):** если паттерн подтверждён на старом коммите `PathOfBuilding-PoE2` (`pat_commit != current_commit`), применяется штраф `freshness_mult = 0.80`, а в подсказке ставится флаг `[STALE_PATCH]` (`is_stale_commit=True`), сигнализирующий агенту о необходимости перепроверить механику на новом патче.
+4. **Квота свежего исследования агента (Правило 70/30):** на каждый новый билд агент обязан провести свежее исследование (`query_mechanics_graph` + `probe_mechanic` + ≥ 2 новых кандидата в `sweep_candidates`) и обновить `research_ledger`, если найдена лучшая механика или патч-регрессия.
 
 Дополнительно каждый запуск и все промежуточные чекпоинты пишутся в SQLite (`synthesis_runs` и `synthesis_checkpoints` в [schema.py](../src/poe2_workbench/db/schema.py)).
 

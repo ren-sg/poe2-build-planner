@@ -37,6 +37,11 @@ description: >-
   - `hypothesis_lab(action="audit_tree", allocated_node_ids=...)` → `dead_end_points == 0`.
   - Boss-viable Mana (`mana_regen + mana_leech >= mana_cost_per_sec` or Blood Magic/Lifetap), `NetLifeRegen >= 0`, `AoE >= 1.4m`, `1–4` active buttons (single Weapon Set I unless `weapon_swap_combos` is enabled), `Spirit Unreserved >= 0`, all 17 Quest Rewards, honest `pinnacle_boss` Configuration.
 - **Red-Mod Honesty:** Check `audit_unsupported_mods` + `unparsed_mod_count`; tag any Custom Mod approximation `ESTIMATED`.
+- **Exploration Quota (Anti-Comfort-Trap 70/30 Rule):** Treat `research_ledger` & Qdrant memory as a *baseline to beat*, never a cookie-cutter template. Every new build MUST execute:
+  1. ≥ 1 fresh `query_mechanics_graph` synergy search (including `PARTIAL` / red unsupported mods),
+  2. ≥ 1 isolated `probe_mechanic` verifying a build-specific scaling/conversion/defense hypothesis,
+  3. ≥ 2 novel/untested candidates in `sweep_candidates` (uniques, keystones, supports, or defense layers not used in prior builds).
+  Refresh `research_ledger` whenever a fresh mechanic beats an older baseline or regresses on a new PoB2 patch (`[STALE_PATCH]`).
 
 ## State Machine Execution Pipeline (`INIT → ... → EVALUATE ⇄ BACKTRACK → FINALIZE`)
 
@@ -69,5 +74,5 @@ Call `synthesize_build(...)` on `pob2-engine-mcp` (supports `warbringer_sunder_s
    - Revert any mutation that worsens hard fails or crashes Triad score (greedy checkpoint guard). Stop once converged or after hitting the retry budget (`max_iterations` / `stagnation_limit`), restoring the globally best snapshot.
 7. **FINALIZE & DELIVER:**
    - Benchmark **2–3 alternative main attack skill gems** (DPS vs AoE/comfort).
-   - Present: **Card of Metrics**, **Defense Architecture + EHP Caveats**, **FSM Transition / Backtracking Table**, **3-Stage Progression Curve**, **Alternative Main Skills & Tree/Unique Swaps**, **Red-Mod Audit**.
+   - Present: **Card of Metrics**, **Defense Architecture + EHP Caveats**, **FSM Transition / Backtracking Table**, **3-Stage Progression Curve**, **Alternative Main Skills & Tree/Unique Swaps**, **Red-Mod Audit**, and **What Was Discovered Fresh (new probes/candidates tested & rejected hypotheses)**.
    - Export via `build_session(action="export", session_id=..., to_windows_pob2=True)` (`builds/YYYY-MM-DD/<slug>/` + Windows PoB2 XML) and optionally compile matching NeverSink `.filter` via `poe2-filter-overlay`.

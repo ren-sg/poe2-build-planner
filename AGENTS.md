@@ -2,8 +2,14 @@
 
 > **Quick Onboarding for Agents in a New Chat:** Read [docs/AGENT_QUICKSTART.md](docs/AGENT_QUICKSTART.md) (intake vs direct-brief startup, parameterization, expected output contract) and [docs/BUILD_PIPELINE.md](docs/BUILD_PIPELINE.md) (State Machine cycles, backtracking routing, 3 Qdrant collections, OOP architecture).
 
-## 1. First-Principles Mandate (with Optional Calibration)
+## 1. First-Principles Mandate & Anti-Comfort-Trap Protocol (70/30 Rule)
 - Every build MUST be synthesized from first principles using verified PoE2 game mechanics, graph synergies, and isolated headless PoB2 probes — NEVER copy a meta build 1-to-1.
+- **Memory Is a Baseline to Beat, NEVER a Template to Repeat:** Prior findings in `research_ledger`, `poe2_build_states`, and `poe2_repair_patterns` are starting hypotheses, NOT defaults. Do NOT blindly slap the same "comfort crutches" (same uniques, same defensive package, same supports) onto every new build.
+- **Mandatory Fresh Exploration Budget (per new build):**
+  - Run at least **1 fresh `query_mechanics_graph` synergy search** (including checking `PARTIAL` / red unsupported mods that PoB2 might under-report).
+  - Run at least **1 isolated `probe_mechanic`** testing a build-specific scaling, conversion, or defensive interaction hypothesis.
+  - Benchmark at least **2 novel/untested candidates** in `sweep_candidates` (uniques, keystones, supports, or defense layers NOT used in prior saved builds).
+  - Refresh knowledge in-place: update `research_ledger` whenever a new mechanic beats an older baseline or regresses after a PoB2 patch; `BuildStateMachine` refreshes `poe2_repair_patterns` in-place with `pob2_commit` freshness and novelty decay (`usage_count`) so overused crutches cannot monopolize recall.
 - `poe.ninja` is allowed ONLY optionally during initial tuning/calibration (via `build_session(action="load", xml_or_code=<url>)` or `synthesize_build(poeninja_reference_url=...)`) to calibrate realistic DPS/defense targets or inspect mechanical patterns via `extract_patterns`. Distill verified insights into compact `research_ledger(category="poeninja_insight")` notes rather than keeping raw builds.
 
 ## 2. Token-Budget Discipline & Modularity

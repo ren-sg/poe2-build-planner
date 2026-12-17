@@ -65,6 +65,8 @@ class RepairPatternRecord:
     symptom: str
     action_summary: str
     source: str = "first_principles"
+    pob2_commit: str = ""
+    usage_count: int = 0
     delta_dps_pct: float = 0.0
     delta_ehp_pct: float = 0.0
     delta_triad: float = 0.0
@@ -187,10 +189,16 @@ DEFAULT_REPAIR_PATTERNS: list[RepairPatternRecord] = [
 class QdrantKnowledgeStore:
     """Manages Qdrant collections for FSM state checkpoints (`poe2_build_states`) & repair patterns (`poe2_repair_patterns`)."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        qdrant_client: QdrantClient | None = None,
+        embedding_client: EmbeddingClient | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
-        self._qdrant: QdrantClient | None = None
-        self._emb: EmbeddingClient | None = None
+        self._qdrant: QdrantClient | None = qdrant_client
+        self._emb: EmbeddingClient | None = embedding_client
 
     def _get_qdrant(self) -> QdrantClient:
         if self._qdrant is None:
@@ -348,10 +356,22 @@ class QdrantKnowledgeStore:
         return pid
 
     def upsert_repair_pattern(self, record: RepairPatternRecord) -> str:
-        """Record a newly verified FSM backtracking fix or poe.ninja calibration insight."""
+        """Record or refresh a verified FSM backtracking fix (deduplicated by deterministic pattern_id)."""
         vec = self._get_emb().embed_passages([record.to_embedding_text()])[0]
         self.ensure_collections(vector_dim=len(vec))
         pid = self._point_uuid(record.pattern_id)
+        # Preserve & increment usage_count if refreshing an existing verified pattern
+        usage_count = record.usage_count
+        try:
+            existing = self._get_qdrant().retrieve(
+                collection_name=self.settings.qdrant_repairs_collection,
+                ids=[pid],
+                with_payload=True,
+            )
+            if existing and existing[0].payload:
+                usage_count = max(usage_count, int(existing[0].payload.get("usage_count", 0)) + 1)
+        except Exception:
+            pass
         payload = {
             "pattern_id": record.pattern_id,
             "deficit_kind": record.deficit_kind,
@@ -360,6 +380,8 @@ class QdrantKnowledgeStore:
             "symptom": record.symptom,
             "action_summary": record.action_summary,
             "source": record.source,
+            "pob2_commit": record.pob2_commit,
+            "usage_count": usage_count,
             "delta_dps_pct": record.delta_dps_pct,
             "delta_ehp_pct": record.delta_ehp_pct,
             "delta_triad": record.delta_triad,
@@ -380,9 +402,17 @@ class QdrantKnowledgeStore:
         *,
         deficit_kind: str | None = None,
         target_stage: str | None = None,
+        current_commit: str | None = None,
+        diversify: bool = True,
         limit: int = 5,
     ) -> list[dict[str, Any]]:
-        """Retrieve the highest-leverage repair patterns for a detected build weakness."""
+        """Retrieve high-leverage repair patterns with novelty decay & patch-freshness reranking.
+
+        Prevents the "comfort-mechanic echo chamber":
+        - Deduplicates repeated identical action_summary entries.
+        - Applies gentle novelty decay `1 / (1 + 0.15 * usage_count)` so overused crutches don't crowd out fresh ideas.
+        - Flags & softly penalizes patterns verified on older PoB2 commits (`stale_commit=True`).
+        """
         vec = self._get_emb().embed_query(symptom_query)
         must: list[qm.Condition] = []
         if deficit_kind:
@@ -390,14 +420,39 @@ class QdrantKnowledgeStore:
         if target_stage:
             must.append(qm.FieldCondition(key="target_stage", match=qm.MatchValue(value=target_stage)))
         qfilter = qm.Filter(must=must) if must else None
+        fetch_k = max(limit * 4, 15) if diversify else limit
         resp = self._get_qdrant().query_points(
             collection_name=self.settings.qdrant_repairs_collection,
             query=vec,
             query_filter=qfilter,
-            limit=limit,
+            limit=fetch_k,
             with_payload=True,
         )
-        return [{**(pt.payload or {}), "similarity": round(float(pt.score), 4)} for pt in resp.points]
+        ranked: list[dict[str, Any]] = []
+        seen_actions: set[str] = set()
+        for pt in resp.points:
+            pl = dict(pt.payload or {})
+            action_key = str(pl.get("action_summary", "")).strip().lower()[:80]
+            if diversify and action_key in seen_actions:
+                continue
+            seen_actions.add(action_key)
+
+            raw_sim = float(pt.score)
+            usage = int(pl.get("usage_count", 0) or 0)
+            pat_commit = str(pl.get("pob2_commit") or "")
+            is_stale = bool(current_commit and pat_commit and pat_commit != current_commit)
+
+            novelty_mult = (1.0 / (1.0 + 0.15 * usage)) if diversify else 1.0
+            freshness_mult = 0.80 if is_stale else 1.0
+            adj_score = raw_sim * novelty_mult * freshness_mult
+
+            pl["similarity"] = round(raw_sim, 4)
+            pl["adjusted_score"] = round(adj_score, 4)
+            pl["is_stale_commit"] = is_stale
+            ranked.append(pl)
+
+        ranked.sort(key=lambda r: float(r["adjusted_score"]), reverse=True)
+        return ranked[:limit]
 
     def query_similar_states(
         self,

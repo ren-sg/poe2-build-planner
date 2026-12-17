@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from poe2_workbench.config import get_settings
 from poe2_workbench.db.schema import WorkbenchDatabase
 from poe2_workbench.hypotheses.unique_experiments import UniqueAdvisor
-from poe2_workbench.search.collections import DEFAULT_REPAIR_PATTERNS, BuildStateRecord
+from poe2_workbench.search.collections import (
+    DEFAULT_REPAIR_PATTERNS,
+    BuildStateRecord,
+    QdrantKnowledgeStore,
+    RepairPatternRecord,
+)
 from poe2_workbench.synthesis.models import (
     BuildBlueprint,
     BuildStage,
     BuildTargets,
+    DiagnosisItem,
+    DiagnosisSeverity,
+    EvaluationResult,
     StageRepairOption,
 )
 from poe2_workbench.synthesis.state_machine import BuildStateMachine
@@ -251,3 +260,177 @@ def test_state_machine_never_loops_infinitely_when_repairs_unavailable(tmp_path:
 
     assert res.status in {"BEST_EFFORT_STAGNATED", "BEST_EFFORT_BUDGET_EXHAUSTED"}
     assert res.iterations <= 6
+
+
+class _FakeEmbClient:
+    def embed_query(self, text: str) -> list[float]:
+        return [0.1, 0.2, 0.3, 0.4]
+
+    def embed_passages(self, texts: list[str]) -> list[list[float]]:
+        return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
+
+class _FakeQdrantClient:
+    def __init__(self, query_points_result: list[Any] | None = None) -> None:
+        self._query_points = query_points_result or []
+        self.stored: dict[str, dict[str, Any]] = {}
+
+    def get_collections(self) -> Any:
+        return SimpleNamespace(
+            collections=[
+                SimpleNamespace(name="poe2_build_states"),
+                SimpleNamespace(name="poe2_repair_patterns"),
+            ]
+        )
+
+    def retrieve(self, collection_name: str, ids: list[str], with_payload: bool = True) -> list[Any]:
+        out = []
+        for pid in ids:
+            if pid in self.stored:
+                out.append(SimpleNamespace(id=pid, payload=dict(self.stored[pid])))
+        return out
+
+    def upsert(self, collection_name: str, points: list[Any], wait: bool = True) -> None:
+        for pt in points:
+            self.stored[str(pt.id)] = dict(pt.payload or {})
+
+    def query_points(self, **kwargs: Any) -> Any:
+        return SimpleNamespace(points=list(self._query_points))
+
+
+def test_qdrant_repair_patterns_novelty_decay_dedup_and_staleness() -> None:
+    """Verify anti-comfort-trap reranking: dedup, usage_count novelty decay, stale-commit penalty, and in-place refresh."""
+    pts = [
+        # Overused comfort crutch with high raw similarity (0.95) but usage_count=10 -> 0.95 / 2.5 = 0.38
+        SimpleNamespace(
+            score=0.95,
+            payload={
+                "pattern_id": "crutch_1",
+                "action_summary": "Equip Atziri's Disdain for ES buffer",
+                "usage_count": 10,
+                "pob2_commit": "01b8050",
+            },
+        ),
+        # Duplicate action_summary that must be deduplicated when diversify=True
+        SimpleNamespace(
+            score=0.93,
+            payload={
+                "pattern_id": "crutch_1_dup",
+                "action_summary": "Equip Atziri's Disdain for ES buffer",
+                "usage_count": 0,
+                "pob2_commit": "01b8050",
+            },
+        ),
+        # Stale patch pattern from an older PoB2 commit (0.88 * 0.80 = 0.704)
+        SimpleNamespace(
+            score=0.88,
+            payload={
+                "pattern_id": "stale_1",
+                "action_summary": "Use legacy Armour break synergy",
+                "usage_count": 0,
+                "pob2_commit": "old_commit_999",
+            },
+        ),
+        # Fresh untested mechanic on current commit (0.85 * 1.0 * 1.0 = 0.85 -> wins #1!)
+        SimpleNamespace(
+            score=0.85,
+            payload={
+                "pattern_id": "fresh_1",
+                "action_summary": "Route Deflect + Wind Dancer hybrid evasion wheel",
+                "usage_count": 0,
+                "pob2_commit": "01b8050",
+            },
+        ),
+    ]
+    fake_q = _FakeQdrantClient(query_points_result=pts)
+    store = QdrantKnowledgeStore(qdrant_client=fake_q, embedding_client=_FakeEmbClient())  # type: ignore[arg-type]
+
+    hits = store.query_repair_patterns("low ehp", current_commit="01b8050", diversify=True, limit=5)
+    # Duplicate action_summary removed -> 3 distinct patterns remain
+    assert len(hits) == 3
+    # Fresh pattern ranks #1 above stale and overused comfort crutch
+    assert hits[0]["pattern_id"] == "fresh_1"
+    assert hits[0]["is_stale_commit"] is False
+    # Stale pattern flagged and downweighted (0.88 * 0.80 = 0.704)
+    stale_hit = next(h for h in hits if h["pattern_id"] == "stale_1")
+    assert stale_hit["is_stale_commit"] is True
+    assert abs(stale_hit["adjusted_score"] - 0.704) < 0.002
+    # Overused crutch penalized to last place (0.95 / (1 + 1.5) = 0.38)
+    assert hits[-1]["pattern_id"] == "crutch_1"
+    assert abs(hits[-1]["adjusted_score"] - 0.38) < 0.002
+
+    # In-place refresh via upsert_repair_pattern increments usage_count without creating duplicates
+    rec = RepairPatternRecord(
+        pattern_id="learned:test:gear:ehp:abc12345",
+        deficit_kind="ehp_deficit",
+        target_stage="GEAR",
+        archetype="test",
+        symptom="Low EHP",
+        action_summary="Upgrade chest ES",
+        pob2_commit="01b8050",
+    )
+    pid1 = store.upsert_repair_pattern(rec)
+    assert fake_q.stored[pid1]["usage_count"] == 0
+    pid2 = store.upsert_repair_pattern(rec)
+    assert pid1 == pid2
+    assert len(fake_q.stored) == 1
+    assert fake_q.stored[pid2]["usage_count"] == 1
+    assert fake_q.stored[pid2]["pob2_commit"] == "01b8050"
+
+
+def test_state_machine_refreshes_learned_repair_in_place_with_commit(tmp_path: Path) -> None:
+    """Verify BuildStateMachine._record_learned_repair uses deterministic pattern_id and attaches pob2_commit."""
+    db_path = tmp_path / "fsm_learn.db"
+    db = WorkbenchDatabase(db_path)
+    db.ensure_schema()
+    with db as con:
+        con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('pob2_commit', '01b8050')")
+
+    fake_q = _FakeQdrantClient()
+    store = QdrantKnowledgeStore(qdrant_client=fake_q, embedding_client=_FakeEmbClient())  # type: ignore[arg-type]
+    mgr = _MockManager(db_path)
+    fsm = BuildStateMachine(mgr, db_path=db_path, knowledge_store=store)  # type: ignore[arg-type]
+
+    bp = BuildBlueprint(name="LearnTest", archetype="invoker_ice_strike", class_name="Monk", ascendancy_name="Invoker")
+    diag = DiagnosisItem(
+        code="EHP_BELOW_FLOOR",
+        severity=DiagnosisSeverity.HARD_FAIL,
+        message="EHP too low",
+        current_value=20_000.0,
+        target_value=25_000.0,
+        deficit_ratio=0.2,
+        target_stage=BuildStage.GEAR,
+        repair_tag="ehp_deficit",
+    )
+    ev = EvaluationResult(
+        passed_hard_gates=True,
+        passed_all_targets=True,
+        triad_score=80.0,
+        dps_score=82.0,
+        defense_score=78.0,
+        comfort_score=80.0,
+        full_dps=2_000_000.0,
+        combined_dps=2_000_000.0,
+        total_ehp=35_000.0,
+        phys_max_hit=10_000.0,
+        ele_max_hit=30_000.0,
+        chaos_max_hit=12_000.0,
+        uniques_equipped=[],
+        legacy_uniques=[],
+        diagnoses=[],
+        invariants={},
+        defense_architecture={},
+        skill_audit={},
+        gear_audit={},
+        tree_audit={},
+    )
+
+    fsm._record_learned_repair(bp, diag, BuildStage.GEAR, "Upgrade ES chest", 70.0, 1_800_000.0, 20_000.0, ev)
+    fsm._record_learned_repair(bp, diag, BuildStage.GEAR, "Upgrade ES chest", 72.0, 1_900_000.0, 25_000.0, ev)
+
+    # Same fix recorded twice -> refreshed in-place (1 unique point, usage_count incremented to 1, commit tagged)
+    assert len(fake_q.stored) == 1
+    payload = next(iter(fake_q.stored.values()))
+    assert payload["pob2_commit"] == "01b8050"
+    assert payload["usage_count"] == 1
+    assert payload["pattern_id"].startswith("learned:invoker_ice_strike:GEAR:EHP_BELOW_FLOOR:")

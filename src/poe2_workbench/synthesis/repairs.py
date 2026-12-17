@@ -51,14 +51,28 @@ class StageRepairEngine:
         if self.knowledge_store is None:
             return ""
         try:
+            cur_commit = ""
+            try:
+                import sqlite3
+
+                con = sqlite3.connect(str(self.evaluator.db_path))
+                row = con.execute("SELECT value FROM meta WHERE key = 'pob2_commit'").fetchone()
+                con.close()
+                if row:
+                    cur_commit = str(row[0])
+            except Exception:
+                pass
             hits = self.knowledge_store.query_repair_patterns(
                 f"{archetype} {diagnosis.code} {diagnosis.message}",
                 deficit_kind=diagnosis.repair_tag,
+                current_commit=cur_commit or None,
+                diversify=True,
                 limit=2,
             )
             if hits:
                 top = hits[0]
-                return f"[{top.get('pattern_id')}] {top.get('action_summary', '')[:160]}"
+                stale_tag = " [STALE_PATCH]" if top.get("is_stale_commit") else ""
+                return f"[{top.get('pattern_id')}]{stale_tag} {top.get('action_summary', '')[:160]}"
         except Exception:
             return ""
         return ""

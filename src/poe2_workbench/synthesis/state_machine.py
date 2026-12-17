@@ -479,6 +479,15 @@ class BuildStateMachine:
         except Exception:
             pass
 
+    def _get_current_pob2_commit(self) -> str:
+        try:
+            db = WorkbenchDatabase(self.db_path)
+            with db as con:
+                row = con.execute("SELECT value FROM meta WHERE key = 'pob2_commit'").fetchone()
+                return str(row["value"]) if row else ""
+        except Exception:
+            return ""
+
     def _record_learned_repair(
         self,
         blueprint: BuildBlueprint,
@@ -493,16 +502,21 @@ class BuildStateMachine:
         if self.knowledge_store is None:
             return
         try:
+            import hashlib
+
             dps_pct = ((ev.full_dps - dps_before) / max(dps_before, 1.0)) * 100.0
             ehp_pct = ((ev.total_ehp - ehp_before) / max(ehp_before, 1.0)) * 100.0
+            # Deterministic pattern_id per (archetype, stage, code, action) so updates refresh in-place instead of spamming duplicates
+            action_sig = hashlib.sha1(desc.strip().lower().encode("utf-8")).hexdigest()[:8]
             rec = RepairPatternRecord(
-                pattern_id=f"learned:{blueprint.archetype}:{stage.value}:{diag.code}:{uuid.uuid4().hex[:6]}",
+                pattern_id=f"learned:{blueprint.archetype}:{stage.value}:{diag.code}:{action_sig}",
                 deficit_kind=diag.repair_tag,
                 target_stage=stage.value,
                 archetype=blueprint.archetype,
                 symptom=diag.message,
                 action_summary=desc,
                 source="fsm_verified",
+                pob2_commit=self._get_current_pob2_commit(),
                 delta_dps_pct=round(dps_pct, 1),
                 delta_ehp_pct=round(ehp_pct, 1),
                 delta_triad=round(ev.triad_score - triad_before, 1),

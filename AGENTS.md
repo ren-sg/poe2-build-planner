@@ -1,6 +1,6 @@
 # PoE2 First-Principles Research Workbench — Agent Rules
 
-> **Quick Onboarding for Agents in a New Chat:** Read [docs/AGENT_QUICKSTART.md](docs/AGENT_QUICKSTART.md) (intake vs direct-brief startup, parameterization, expected output contract) and [docs/BUILD_PIPELINE.md](docs/BUILD_PIPELINE.md) (State Machine cycles, backtracking routing, 3 Qdrant collections, OOP architecture).
+> **Quick Onboarding for Agents in a New Chat:** Read [docs/AGENT_QUICKSTART.md](docs/AGENT_QUICKSTART.md) (intake vs direct-brief startup, parameterization, expected output contract), [docs/BUILD_PIPELINE.md](docs/BUILD_PIPELINE.md) (State Machine cycles `UNIQUE_GEAR → RARE_GEAR`, backtracking routing, 4 Qdrant collections, OOP architecture), and `.agents/skills/poe2-price-sync/SKILL.md` whenever the user asks to sync/update PoE2 prices ("обнови цены").
 
 ## 1. First-Principles Mandate & Anti-Comfort-Trap Protocol (70/30 Rule)
 - Every build MUST be synthesized from first principles using verified PoE2 game mechanics, graph synergies, and isolated headless PoB2 probes — NEVER copy a meta build 1-to-1.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from poe2_workbench.config import Settings
 from poe2_workbench.engine.affix_catalog import (
@@ -16,29 +16,39 @@ from poe2_workbench.engine.affix_catalog import (
     get_affix_catalog,
 )
 
+if TYPE_CHECKING:
+    from poe2_workbench.economy.valuator import ItemEconomyValuator
+
 RUNE_SOCKETABLE_SLOTS = {"Weapon 1", "Body Armour", "Helmet", "Gloves", "Boots"}
 
 _CHASE_PATTERNS: list[tuple[str, re.Pattern[str], float | None, bool]] = [
     ("skill_levels", re.compile(r"to level of all .+ skills", re.I), None, True),
+    ("high_spell_dmg", re.compile(r"(\d+)% increased (?:spell|fire|cold|lightning|chaos|elemental) damage", re.I), 105.0, True),
+    ("high_spell_dmg", re.compile(r"(\d+)% more spell damage", re.I), 35.0, True),
+    ("gain_extra_dmg", re.compile(r"gain (\d+)% of damage as extra .+ damage", re.I), 20.0, True),
     ("spirit", re.compile(r"\+(\d+)\s+to spirit", re.I), 25.0, True),
     ("crit_chance", re.compile(r"critical hit chance", re.I), None, True),
-    ("crit_multi", re.compile(r"critical damage bonus", re.I), None, True),
+    ("crit_multi", re.compile(r"critical (?:spell )?damage bonus", re.I), None, True),
     ("speed", re.compile(r"increased (?:attack|cast|skill) speed", re.I), 10.0, True),
     ("move_speed", re.compile(r"(\d+)% increased movement speed", re.I), 25.0, False),
     ("added_phys", re.compile(r"adds \d+ to \d+ physical damage", re.I), None, False),
-    ("high_inc_phys", re.compile(r"(\d+)% increased physical damage", re.I), 145.0, True),
+    ("high_inc_phys", re.compile(r"(\d+)% increased physical damage", re.I), 140.0, True),
     ("chaos_res", re.compile(r"\+(\d+)% to chaos resistance", re.I), 17.0, False),
+    ("high_es", re.compile(r"(?:\+(\d+)\s+to maximum energy shield|(\d+)% increased (?:evasion and |armour and )?energy shield)", re.I), 90.0, False),
     ("high_life", re.compile(r"\+(\d+) to maximum life", re.I), 90.0, False),
     ("pct_life", re.compile(r"(\d+)% increased maximum life", re.I), 4.0, False),
 ]
 
 
 class GearRealismAuditor:
-    """Audits rare items, jewels, runes, anoints, and unique obtainability per progression stage."""
+    """Audits rare items, 2-3 affix combo scarcity, jewels, runes, anoints, and unique obtainability/budget."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(self, db_path: Path | None = None, *, valuator: ItemEconomyValuator | None = None) -> None:
+        from poe2_workbench.economy.valuator import ItemEconomyValuator as _Valuator
+
         self.db_path = db_path or Settings().sqlite_path
         self.catalog = get_affix_catalog(str(self.db_path))
+        self.valuator = valuator or _Valuator(db_path=self.db_path)
 
     @staticmethod
     def detect_chase_mods(explicits: list[str], *, is_weapon: bool = False) -> list[str]:
@@ -73,6 +83,7 @@ class GearRealismAuditor:
         score = 100
 
         if rarity in {"UNIQUE", "RELIC"}:
+            u_val = self.valuator.valuate_unique_item(item, stage=stage_key)
             runes_list = [str(r) for r in (item.get("runes") or [])]
             legacy_runes = [r for r in runes_list if r.lower().startswith("legacy of ")]
             if legacy_runes and not budget.get("allow_legacy_runes", True):
@@ -80,6 +91,11 @@ class GearRealismAuditor:
                     f"{slot} ({item.get('name')}): exotic Legacy rune(s) ({', '.join(legacy_runes)}) are too rare/expensive for {stage_key} stage (use standard Iron/Body/Mind/Rebirth Runes or Soul Cores)"
                 )
                 score -= 18 * len(legacy_runes)
+            if u_val.over_slot_budget:
+                violations.append(
+                    f"{slot} ({item.get('name')}): estimated {u_val.estimated_divines:.2f} Div (weight={u_val.price_weight:.2f}) exceeds {stage_key} unique cap ({u_val.slot_budget_divines:.1f} Div)"
+                )
+                score -= 28
             if slot == "Amulet" and budget["expect_anoint"] and not item.get("anoint"):
                 suggestions.append(f"{slot} ({item.get('name')}): missing Anoint for {stage_key} stage")
                 score -= 5
@@ -90,7 +106,12 @@ class GearRealismAuditor:
                 "slot": slot,
                 "name": item.get("name", ""),
                 "rarity": rarity,
-                "status": "optimistic" if violations else "unique",
+                "estimated_divines": u_val.estimated_divines,
+                "price_weight": u_val.price_weight,
+                "price_source": u_val.price_source,
+                "over_slot_budget": u_val.over_slot_budget,
+                "forbidden_combos": [],
+                "status": "unrealistic_mirror" if u_val.over_slot_budget else ("optimistic" if violations else "unique"),
                 "realism_score": max(0, score),
                 "violations": violations,
                 "suggestions": suggestions,
@@ -156,12 +177,27 @@ class GearRealismAuditor:
                 f"{slot}: {len(chase_mods)} scarce chase mods ({', '.join(chase_mods)}) exceeds {stage_key} trade-cost cap ({max_chase})"
             )
             score -= 18 * (len(chase_mods) - max_chase)
+
+        # Evaluate 2-3 affix combination scarcity & continuous Divine/price_weight valuation
+        r_val = self.valuator.valuate_rare_item(item, stage=stage_key, allow_qdrant_similar=False)
+        for fc in r_val.forbidden_combos:
+            violations.append(
+                f"{slot}: forbidden {fc.arity}-mod trade jackpot '{fc.label}' (~{r_val.estimated_divines:.1f} Div, weight={r_val.price_weight:.1f}) is unrealistic for {stage_key} stage"
+            )
+            score -= 42
+        if not is_jewel and r_val.over_slot_budget and not r_val.forbidden_combos:
+            violations.append(
+                f"{slot}: estimated {r_val.estimated_divines:.2f} Div (weight={r_val.price_weight:.2f}) exceeds {stage_key} single-slot cap ({r_val.slot_budget_divines:.1f} Div)"
+            )
+            score -= 22
+
         if (
             not is_jewel
             and slot.lower() == "amulet"
             and stage_key in {"budget", "comfort"}
             and "spirit" in chase_mods
             and "skill_levels" in chase_mods
+            and not any(c.combo_id == "amulet_spirit_skills" for c in r_val.forbidden_combos)
         ):
             violations.append(
                 f"Amulet: combining explicit +Spirit and +Skill Levels on one Amulet is a league-start/mid-budget trade jackpot (choose one or split Spirit onto Body Armour/Shield for {stage_key})"
@@ -186,7 +222,11 @@ class GearRealismAuditor:
                 suggestions.append(f"{slot}: Quality is {item.get('quality', 0)}% (consider 20% via Whetstone/Scrap)")
 
         score = max(0, min(100, score))
-        status = "realistic" if (score >= 85 and not violations) else ("optimistic" if score >= 60 else "unrealistic_mirror")
+        status = (
+            "unrealistic_mirror"
+            if (r_val.forbidden_combos or score < 60)
+            else ("realistic" if (score >= 85 and not violations) else "optimistic")
+        )
         return {
             "slot": slot,
             "name": item.get("name", ""),
@@ -198,6 +238,15 @@ class GearRealismAuditor:
             "t2_count": t2_count,
             "chase_mod_count": len(chase_mods),
             "chase_mods": chase_mods,
+            "economy_tags": r_val.affix_tags,
+            "estimated_divines": r_val.estimated_divines,
+            "price_weight": r_val.price_weight,
+            "price_source": r_val.price_source,
+            "scarcity_score": r_val.scarcity_score,
+            "expected_rolls": r_val.expected_rolls,
+            "matched_combos": [c.to_dict() for c in r_val.matched_combos],
+            "forbidden_combos": [c.to_dict() for c in r_val.forbidden_combos],
+            "over_slot_budget": r_val.over_slot_budget,
             "avg_roll_pct": avg_roll_pct,
             "status": status,
             "realism_score": score,
@@ -257,6 +306,7 @@ class GearRealismAuditor:
         elif violations_all or avg_score < 85:
             overall_status = "optimistic"
 
+        econ = self.valuator.audit_build_economy(extracted_patterns, stage=stage_key)
         return {
             "stage": stage_key,
             "stage_label": budget["label"],
@@ -267,6 +317,13 @@ class GearRealismAuditor:
             "legacy_uniques": legacy_uniques,
             "jewels_socketed": len(jewels),
             "violation_count": len(violations_all),
+            "estimated_total_divines": econ.estimated_total_divines,
+            "total_price_weight": econ.total_price_weight,
+            "budget_cap_divines": econ.budget_cap_divines,
+            "economy_score": econ.economy_score,
+            "forbidden_combo_slots": econ.forbidden_combo_slots,
+            "over_budget_slots": econ.over_budget_slots,
+            "over_budget_uniques": econ.over_budget_uniques,
             "flagged_slots": unrealistic_slots,
             "build_warnings": build_warnings,
             "suggestions": suggestions_all[:8],

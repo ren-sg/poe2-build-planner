@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from poe2_workbench.economy.valuator import ItemEconomyValuator
 from poe2_workbench.engine.comfort import BuildComfortEvaluator
 from poe2_workbench.engine.gear_realism import GearRealismAuditor
 from poe2_workbench.engine.sessions import BuildSessionManager
 from poe2_workbench.graphs.tree_graph import PassiveTreeGraph
 from poe2_workbench.hypotheses.tree_alternatives import PassiveTreeAdvisor
+from poe2_workbench.search.collections import QdrantKnowledgeStore
 from poe2_workbench.synthesis.models import (
     BuildStage,
     BuildTargets,
@@ -19,7 +21,7 @@ from poe2_workbench.synthesis.models import (
 
 
 class WeightedBuildEvaluator:
-    """Evaluates a build session against weighted Triad scores, hard gates, and non-legacy unique rules."""
+    """Evaluates a build session against weighted Triad scores, economy/combo realism, hard gates, and non-legacy unique rules."""
 
     def __init__(
         self,
@@ -27,11 +29,13 @@ class WeightedBuildEvaluator:
         *,
         db_path: Path | None = None,
         tree_graph: PassiveTreeGraph | None = None,
+        knowledge_store: QdrantKnowledgeStore | None = None,
     ) -> None:
         self.manager = manager
         self.db_path = db_path or manager.settings.sqlite_path
         self.comfort_eval = BuildComfortEvaluator(db_path=self.db_path)
-        self.gear_auditor = GearRealismAuditor(db_path=self.db_path)
+        self.valuator = ItemEconomyValuator(db_path=self.db_path, settings=manager.settings, knowledge_store=knowledge_store)
+        self.gear_auditor = GearRealismAuditor(db_path=self.db_path, valuator=self.valuator)
         self._tree_graph = tree_graph
 
     @property
@@ -40,12 +44,25 @@ class WeightedBuildEvaluator:
             self._tree_graph = PassiveTreeGraph(self.db_path)
         return self._tree_graph
 
-    def evaluate(self, session_id: str, targets: BuildTargets) -> EvaluationResult:
+    def evaluate(
+        self,
+        session_id: str,
+        targets: BuildTargets,
+        *,
+        cheap_combo_discoveries: int = 0,
+    ) -> EvaluationResult:
         sess = self.manager.get(session_id)
         sc = sess.scorecard
         patterns = self.manager.extract_patterns(session_id, include_allocated_ids=True)
         skill_audit = self.manager.validate_skills(session_id)
         gear_audit = self.gear_auditor.audit_build(patterns, stage=targets.stage_preset)
+        econ_audit = self.valuator.audit_build_economy(
+            patterns,
+            stage=targets.stage_preset,
+            league=targets.league,
+            budget_cap_override=targets.max_build_budget_divines,
+            cheap_combo_discoveries=cheap_combo_discoveries,
+        )
 
         alloc_ids = [int(n) for n in (patterns.get("allocated_node_ids") or [])]
         tree_audit = (
@@ -116,7 +133,7 @@ class WeightedBuildEvaluator:
                     current_value=", ".join(legacy_uniques),
                     target_value="Obtainable current-league uniques only",
                     deficit_ratio=1.0,
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.UNIQUE_GEAR,
                     repair_tag="unique_policy",
                 )
             )
@@ -130,8 +147,23 @@ class WeightedBuildEvaluator:
                     current_value=len(uniques_equipped),
                     target_value=targets.max_unique_items,
                     deficit_ratio=(len(uniques_equipped) - targets.max_unique_items) / max(targets.max_unique_items, 1),
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.UNIQUE_GEAR,
                     repair_tag="unique_policy",
+                )
+            )
+
+        if econ_audit.over_budget_uniques:
+            top_u = econ_audit.over_budget_uniques[0]
+            diagnoses.append(
+                DiagnosisItem(
+                    code="UNIQUE_OVER_BUDGET",
+                    severity=DiagnosisSeverity.HARD_FAIL,
+                    message=f"Unique '{top_u['name']}' (~{top_u['estimated_divines']} Div, wt={top_u['price_weight']}) exceeds {targets.stage_preset} unique cap ({top_u['slot_cap_divines']} Div)",
+                    current_value=float(top_u["estimated_divines"]),
+                    target_value=float(top_u["slot_cap_divines"]),
+                    deficit_ratio=min(1.0, (float(top_u["estimated_divines"]) - float(top_u["slot_cap_divines"])) / max(float(top_u["slot_cap_divines"]), 1.0)),
+                    target_stage=BuildStage.UNIQUE_GEAR,
+                    repair_tag="unique_budget",
                 )
             )
 
@@ -144,21 +176,34 @@ class WeightedBuildEvaluator:
                     current_value=round(ele_min, 1),
                     target_value=targets.min_ele_res,
                     deficit_ratio=(targets.min_ele_res - ele_min) / max(targets.min_ele_res, 1.0),
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.RARE_GEAR,
                     repair_tag="res_deficit",
                 )
             )
 
-        if chaos_res < targets.min_chaos_res:
+        if targets.require_chaos_res and chaos_res < targets.min_chaos_res:
             diagnoses.append(
                 DiagnosisItem(
                     code="CHAOS_RES_LOW",
                     severity=DiagnosisSeverity.HARD_FAIL,
-                    message=f"Chaos Resistance {chaos_res:.0f}% is below floor ({targets.min_chaos_res:.0f}%)",
+                    message=f"Chaos Resistance {chaos_res:.0f}% is below {targets.stage_preset} floor ({targets.min_chaos_res:.0f}%)",
                     current_value=round(chaos_res, 1),
                     target_value=targets.min_chaos_res,
                     deficit_ratio=(targets.min_chaos_res - chaos_res) / 75.0,
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.RARE_GEAR,
+                    repair_tag="res_deficit",
+                )
+            )
+        elif not targets.require_chaos_res and targets.target_chaos_res > 0 and chaos_res < targets.target_chaos_res:
+            diagnoses.append(
+                DiagnosisItem(
+                    code="CHAOS_RES_OPTIONAL_LOW",
+                    severity=DiagnosisSeverity.SOFT_TARGET,
+                    message=f"Optional Chaos Resistance {chaos_res:.0f}% is below comfort target ({targets.target_chaos_res:.0f}%)",
+                    current_value=round(chaos_res, 1),
+                    target_value=targets.target_chaos_res,
+                    deficit_ratio=max(0.05, (targets.target_chaos_res - chaos_res) / 75.0) * 0.4,
+                    target_stage=BuildStage.RARE_GEAR,
                     repair_tag="res_deficit",
                 )
             )
@@ -203,7 +248,7 @@ class WeightedBuildEvaluator:
                     current_value=float(inv.get("mana_net_sustain", 0.0)),
                     target_value=0.0,
                     deficit_ratio=min(1.0, abs(float(inv.get("mana_net_sustain", 0.0))) / max(float(inv.get("mana_cost_per_sec", 1.0)), 1.0)),
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.RARE_GEAR,
                     repair_tag="mana_sustain",
                 )
             )
@@ -306,7 +351,51 @@ class WeightedBuildEvaluator:
                 )
             )
 
-        if targets.require_realistic_gear and gear_audit.get("overall_status") == "unrealistic_mirror":
+        if targets.require_realistic_gear and econ_audit.forbidden_combo_slots:
+            top_fc = econ_audit.forbidden_combo_slots[0]
+            diagnoses.append(
+                DiagnosisItem(
+                    code="UNREALISTIC_AFFIX_COMBO",
+                    severity=DiagnosisSeverity.HARD_FAIL,
+                    message=f"{top_fc['slot']}: forbidden rare 2-3 affix jackpot ({'; '.join(top_fc['combos'])}, ~{top_fc['estimated_divines']} Div) for {targets.stage_preset} stage",
+                    current_value=float(top_fc["estimated_divines"]),
+                    target_value=targets.max_single_item_divines,
+                    deficit_ratio=0.95,
+                    target_stage=BuildStage.RARE_GEAR,
+                    repair_tag="affix_combo_realism",
+                )
+            )
+
+        if targets.require_realistic_gear and econ_audit.over_budget_slots:
+            top_os = econ_audit.over_budget_slots[0]
+            diagnoses.append(
+                DiagnosisItem(
+                    code="ITEM_OVER_BUDGET",
+                    severity=DiagnosisSeverity.HARD_FAIL,
+                    message=f"{top_os['slot']}: rare item (~{top_os['estimated_divines']} Div) exceeds {targets.stage_preset} slot cap ({top_os['slot_cap_divines']} Div)",
+                    current_value=float(top_os["estimated_divines"]),
+                    target_value=float(top_os["slot_cap_divines"]),
+                    deficit_ratio=min(1.0, (float(top_os["estimated_divines"]) - float(top_os["slot_cap_divines"])) / max(float(top_os["slot_cap_divines"]), 1.0)),
+                    target_stage=BuildStage.RARE_GEAR,
+                    repair_tag="rare_budget",
+                )
+            )
+
+        if targets.require_realistic_gear and econ_audit.estimated_total_divines > targets.max_build_budget_divines:
+            diagnoses.append(
+                DiagnosisItem(
+                    code="BUILD_OVER_BUDGET",
+                    severity=DiagnosisSeverity.HARD_FAIL,
+                    message=f"Total build cost {econ_audit.estimated_total_divines:.1f} Div (wt={econ_audit.total_price_weight:.1f}) exceeds {targets.stage_preset} cap ({targets.max_build_budget_divines:.1f} Div)",
+                    current_value=round(econ_audit.estimated_total_divines, 2),
+                    target_value=targets.max_build_budget_divines,
+                    deficit_ratio=min(1.0, (econ_audit.estimated_total_divines - targets.max_build_budget_divines) / max(targets.max_build_budget_divines, 1.0)),
+                    target_stage=BuildStage.RARE_GEAR if not econ_audit.over_budget_uniques else BuildStage.UNIQUE_GEAR,
+                    repair_tag="rare_budget",
+                )
+            )
+
+        if targets.require_realistic_gear and gear_audit.get("overall_status") == "unrealistic_mirror" and not econ_audit.forbidden_combo_slots:
             diagnoses.append(
                 DiagnosisItem(
                     code="UNREALISTIC_GEAR",
@@ -315,7 +404,7 @@ class WeightedBuildEvaluator:
                     current_value=float(gear_audit.get("realism_score", 0.0)),
                     target_value=75.0,
                     deficit_ratio=0.8,
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.RARE_GEAR,
                     repair_tag="gear_realism",
                 )
             )
@@ -329,7 +418,7 @@ class WeightedBuildEvaluator:
                     current_value=round(eff_dps, 0),
                     target_value=targets.min_full_dps,
                     deficit_ratio=(targets.min_full_dps - eff_dps) / max(targets.min_full_dps, 1.0),
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.RARE_GEAR,
                     repair_tag="dps_deficit",
                 )
             )
@@ -343,7 +432,7 @@ class WeightedBuildEvaluator:
                     current_value=round(total_ehp, 0),
                     target_value=targets.min_ehp,
                     deficit_ratio=(targets.min_ehp - total_ehp) / max(targets.min_ehp, 1.0),
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.RARE_GEAR,
                     repair_tag="ehp_deficit",
                 )
             )
@@ -357,7 +446,7 @@ class WeightedBuildEvaluator:
                     current_value=round(phys_mh, 0),
                     target_value=targets.min_phys_max_hit,
                     deficit_ratio=(targets.min_phys_max_hit - phys_mh) / max(targets.min_phys_max_hit, 1.0),
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.RARE_GEAR,
                     repair_tag="phys_max_hit",
                 )
             )
@@ -371,7 +460,7 @@ class WeightedBuildEvaluator:
                     current_value=round(ele_mh, 0),
                     target_value=targets.min_ele_max_hit,
                     deficit_ratio=(targets.min_ele_max_hit - ele_mh) / max(targets.min_ele_max_hit, 1.0),
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.RARE_GEAR,
                     repair_tag="ehp_deficit",
                 )
             )
@@ -430,7 +519,7 @@ class WeightedBuildEvaluator:
                     current_value=float(tb["dps_score"]),
                     target_value=targets.min_dps_score,
                     deficit_ratio=(targets.min_dps_score - float(tb["dps_score"])) / 100.0,
-                    target_stage=BuildStage.GEAR,
+                    target_stage=BuildStage.RARE_GEAR,
                     repair_tag="dps_deficit",
                 )
             )
@@ -444,7 +533,7 @@ class WeightedBuildEvaluator:
                     current_value=float(comfort["overall_triad_score"]),
                     target_value=targets.min_triad_score,
                     deficit_ratio=(targets.min_triad_score - float(comfort["overall_triad_score"])) / 100.0,
-                    target_stage=BuildStage.PASSIVE_TREE if float(tb["defense_score"]) < float(tb["dps_score"]) else BuildStage.GEAR,
+                    target_stage=BuildStage.PASSIVE_TREE if float(tb["defense_score"]) < float(tb["dps_score"]) else BuildStage.RARE_GEAR,
                     repair_tag="ehp_deficit" if float(tb["defense_score"]) < float(tb["dps_score"]) else "dps_deficit",
                 )
             )
@@ -467,10 +556,16 @@ class WeightedBuildEvaluator:
         diagnoses.sort(key=_diag_sort_key)
 
         hard_fails = [d for d in diagnoses if d.severity == DiagnosisSeverity.HARD_FAIL]
+        triad_val = float(comfort["overall_triad_score"])
+        cheap_rew = min(targets.cheap_combo_reward_cap, float(econ_audit.cheap_combo_reward))
+        # Value-adjusted score rewards cost discipline & cheap strong combos while preserving Triad dominance
+        econ_term = targets.economy_weight * ((econ_audit.economy_score - 70.0) * 0.25)
+        value_adj = round(max(0.0, min(110.0, triad_val + econ_term + cheap_rew)), 2)
+
         return EvaluationResult(
             passed_hard_gates=(len(hard_fails) == 0),
             passed_all_targets=(len(diagnoses) == 0),
-            triad_score=float(comfort["overall_triad_score"]),
+            triad_score=triad_val,
             dps_score=float(tb["dps_score"]),
             defense_score=float(tb["defense_score"]),
             comfort_score=float(tb["comfort_score"]),
@@ -488,4 +583,11 @@ class WeightedBuildEvaluator:
             skill_audit=skill_audit,
             gear_audit=gear_audit,
             tree_audit=tree_audit,
+            estimated_total_divines=econ_audit.estimated_total_divines,
+            total_price_weight=econ_audit.total_price_weight,
+            budget_cap_divines=econ_audit.budget_cap_divines,
+            economy_score=econ_audit.economy_score,
+            cheap_combo_reward=cheap_rew,
+            value_adjusted_score=value_adj,
+            economy_audit=econ_audit.to_compact_dict(),
         )

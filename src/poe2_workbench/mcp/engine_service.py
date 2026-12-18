@@ -166,13 +166,22 @@ class EngineService:
         min_ehp: float | None = None,
         min_phys_max_hit: float | None = None,
         max_unique_items: int | None = None,
+        max_build_budget_divines: float | None = None,
+        require_chaos_res: bool | None = None,
+        min_chaos_res: float | None = None,
         triad_weights: dict[str, float] | None = None,
         poeninja_reference_url: str | None = None,
         max_iterations: int = 12,
+        max_backtracks_per_stage: int = 4,
+        stagnation_limit: int = 3,
+        combo_search_passes_per_iter: int = 1,
+        max_triad_concession: float | None = None,
+        live_trade_mode: str | None = None,
+        league: str | None = None,
         export_build: bool = False,
         to_windows_pob2: bool = False,
     ) -> dict[str, Any]:
-        """Run the backtracking BuildStateMachine for a PoE2 archetype with weighted DPS/Defense/EHP guardrails."""
+        """Run the backtracking BuildStateMachine (UNIQUE_GEAR -> RARE_GEAR) with budget, value rewards & combo passes."""
         mgr = self.get_manager()
         bp = ArchetypeCatalog.get(archetype)
         if poeninja_reference_url:
@@ -181,7 +190,11 @@ class EngineService:
             except Exception as exc:
                 bp.notes = f"{bp.notes} | poe.ninja calibration skipped: {exc}"
 
-        overrides: dict[str, Any] = {}
+        overrides: dict[str, Any] = {
+            "combo_search_passes_per_iter": max(1, combo_search_passes_per_iter),
+            "live_trade_mode": live_trade_mode or self.cfg.trade2_live_mode,
+            "league": league or self.cfg.economy_league,
+        }
         if min_full_dps is not None:
             overrides["min_full_dps"] = min_full_dps
         if target_full_dps is not None:
@@ -192,6 +205,14 @@ class EngineService:
             overrides["min_phys_max_hit"] = min_phys_max_hit
         if max_unique_items is not None:
             overrides["max_unique_items"] = max_unique_items
+        if max_build_budget_divines is not None:
+            overrides["max_build_budget_divines"] = max_build_budget_divines
+        if require_chaos_res is not None:
+            overrides["require_chaos_res"] = require_chaos_res
+        if min_chaos_res is not None:
+            overrides["min_chaos_res"] = min_chaos_res
+        if max_triad_concession is not None:
+            overrides["max_triad_concession"] = max_triad_concession
         if triad_weights is not None:
             overrides["triad_weights"] = triad_weights
 
@@ -201,6 +222,8 @@ class EngineService:
             db_path=self.cfg.sqlite_path,
             knowledge_store=self.get_knowledge_store(),
             max_iterations=max_iterations,
+            max_backtracks_per_stage=max_backtracks_per_stage,
+            stagnation_limit=stagnation_limit,
         )
         res = fsm.run(bp, targets=targets, export_build=export_build, to_windows_pob2=to_windows_pob2)
         return res.to_compact_dict()

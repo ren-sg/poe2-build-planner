@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = "3"
+SCHEMA_VERSION = "4"
 
 DEFAULT_HYPOTHESIS_MODULES: list[tuple[str, int, str]] = [
     (
@@ -268,6 +268,106 @@ CREATE TABLE IF NOT EXISTS synthesis_checkpoints (
 );
 
 CREATE INDEX IF NOT EXISTS idx_synth_ckpt_run ON synthesis_checkpoints(run_id);
+
+-- Economy, pricing, currency rates, combo cache, editable weights & API soft-lock state (Schema v4)
+CREATE TABLE IF NOT EXISTS economy_snapshots (
+    snapshot_id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    league TEXT NOT NULL,
+    divine_to_exalt REAL NOT NULL DEFAULT 0.0,
+    divine_to_chaos REAL NOT NULL DEFAULT 0.0,
+    item_count INTEGER NOT NULL DEFAULT 0,
+    fetched_at TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS currency_rates (
+    currency_name TEXT NOT NULL,
+    league TEXT NOT NULL,
+    divine_value REAL NOT NULL DEFAULT 0.0,
+    exalt_value REAL NOT NULL DEFAULT 0.0,
+    chaos_value REAL NOT NULL DEFAULT 0.0,
+    price_weight REAL NOT NULL DEFAULT 0.0,
+    source TEXT NOT NULL DEFAULT 'baseline',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (currency_name, league)
+);
+
+CREATE TABLE IF NOT EXISTS unique_prices_current (
+    entity_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    slot TEXT NOT NULL DEFAULT '',
+    league TEXT NOT NULL,
+    divine_value REAL NOT NULL DEFAULT 0.0,
+    exalt_value REAL NOT NULL DEFAULT 0.0,
+    chaos_value REAL NOT NULL DEFAULT 0.0,
+    price_weight REAL NOT NULL DEFAULT 0.0,
+    listing_count INTEGER NOT NULL DEFAULT 0,
+    price_tier TEXT NOT NULL DEFAULT 'budget',
+    base_weight_pct REAL NOT NULL DEFAULT 10.0,
+    trend_7d_pct REAL NOT NULL DEFAULT 0.0,
+    manual_override_div REAL,
+    confidence REAL NOT NULL DEFAULT 0.5,
+    source TEXT NOT NULL DEFAULT 'baseline',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (name, league)
+);
+
+CREATE INDEX IF NOT EXISTS idx_uprice_league_div ON unique_prices_current(league, divine_value);
+CREATE INDEX IF NOT EXISTS idx_uprice_slot_div ON unique_prices_current(slot, divine_value);
+CREATE INDEX IF NOT EXISTS idx_uprice_tier ON unique_prices_current(price_tier);
+
+CREATE TABLE IF NOT EXISTS unique_price_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_id TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL,
+    league TEXT NOT NULL,
+    divine_value REAL NOT NULL DEFAULT 0.0,
+    chaos_value REAL NOT NULL DEFAULT 0.0,
+    price_weight REAL NOT NULL DEFAULT 0.0,
+    listing_count INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'poeninja',
+    recorded_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_uhist_name_league ON unique_price_history(name, league, recorded_at);
+
+CREATE TABLE IF NOT EXISTS rare_combo_prices (
+    combo_key TEXT PRIMARY KEY,
+    slot TEXT NOT NULL,
+    base_category TEXT NOT NULL DEFAULT '',
+    affix_tags_json TEXT NOT NULL DEFAULT '[]',
+    tier_bucket TEXT NOT NULL DEFAULT 'comfort',
+    league TEXT NOT NULL DEFAULT 'Standard',
+    median_div REAL NOT NULL DEFAULT 0.0,
+    p25_div REAL NOT NULL DEFAULT 0.0,
+    price_weight REAL NOT NULL DEFAULT 0.0,
+    sample_count INTEGER NOT NULL DEFAULT 0,
+    scarcity_score REAL NOT NULL DEFAULT 0.0,
+    source TEXT NOT NULL DEFAULT 'analytical',
+    fetched_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rare_combo_slot ON rare_combo_prices(slot, league);
+
+CREATE TABLE IF NOT EXISTS economy_weights (
+    weight_key TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_rate_limit_state (
+    provider TEXT PRIMARY KEY,
+    blocked_until TEXT NOT NULL DEFAULT '',
+    remaining_quota INTEGER NOT NULL DEFAULT 100,
+    window_seconds INTEGER NOT NULL DEFAULT 60,
+    last_status INTEGER NOT NULL DEFAULT 200,
+    auth_status TEXT NOT NULL DEFAULT 'ok',
+    last_headers_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
 """
 
 

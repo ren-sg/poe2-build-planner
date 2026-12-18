@@ -2,10 +2,12 @@
 name: poe2-build-synthesis
 description: >-
   Synthesize, optimize, and benchmark Path of Exile 2 builds from first principles
-  using BuildStateMachine (with stage backtracking & greedy rollback), poe2-mechanics-mcp,
-  pob2-engine-mcp, and 3 Qdrant collections (poe2_entities, poe2_build_states, poe2_repair_patterns).
-  Enforces current-league non-legacy unique filtering (max 2-3 uniques), native skill/weapon tag
-  validation, realistic non-mirror rare gear, honest PoB2 Configuration & 17 Quest Rewards,
+  using BuildStateMachine (split UNIQUE_GEAR -> RARE_GEAR with backtracking & value-aware rollback),
+  poe2-mechanics-mcp, pob2-engine-mcp, and 4 Qdrant collections (poe2_entities, poe2_build_states,
+  poe2_repair_patterns, poe2_gear_combos). Enforces current-league non-legacy unique filtering (max 2-3 uniques),
+  live economy pricing & continuous price_weight (100 Div = 100.0), 2-3 affix rare combo realism
+  (stage Divine caps 10/25/150 Div), configurable Chaos Res (optional 0-20% comfort, 50%+ endgame),
+  native skill/weapon tag validation, honest PoB2 Configuration & 17 Quest Rewards,
   configurable Defense × DPS × Comfort triad weights, 3-stage Progression Curve, PoB2 export,
   and matching NeverSink filter overlays.
 ---
@@ -24,10 +26,11 @@ description: >-
    - **Explicit brief** (user already specified class/skill/goals): map directly to `BuildTargets` + blueprint parameters, state defaults briefly, and begin synthesis immediately.
 
 ## Hard Guardrails & Weighted Targets (`BuildTargets`)
-- **Stage Guardrails (defaults):**
-  - `budget`: `min_full_dps >= 150k` (target `500k`), `EHP >= 15k`, `Phys Max Hit >= 5.5k`, `max_unique_items <= 2`, `Chaos Res >= 0%`.
-  - `comfort`: `min_full_dps >= 500k` (target `2M`), `EHP >= 20k`, `Phys Max Hit >= 7k`, `max_unique_items <= 3`, `Chaos Res >= 10%`.
-  - `endgame`: **`min_full_dps >= 1M` (target `5–6M+`)**, `EHP >= 25k` (target `50k`), `Phys Max Hit >= 8k` (target `14k`), `Ele Max Hit >= 25k`, `max_unique_items <= 3`, `Chaos Res >= 20%`, `min_triad_score >= 78`.
+- **Stage Guardrails & Economy Budgets (defaults, editable in `config/economy_weights.yaml`):**
+  - `budget`: `min_full_dps >= 150k` (target `500k`), `EHP >= 15k`, `Phys Max Hit >= 5.5k`, `max_unique_items <= 2`, **Budget `<= 10 Div`** (slot `<= 2.5 Div`, `0` expensive 2-mod combos), **Chaos Res optional (`0%`)**.
+  - `comfort`: `min_full_dps >= 500k` (target `2M`), `EHP >= 20k`, `Phys Max Hit >= 7k`, `max_unique_items <= 3`, **Budget `<= 25 Div`** (slot `<= 6 Div`, **`0` triple-chase jackpots** like `+5 skills + 170% spell + 50% extra`), **Chaos Res optional (`0–20%`)**.
+  - `endgame`: **`min_full_dps >= 1M` (target `5–6M+`)**, `EHP >= 25k` (target `50k`), `Phys Max Hit >= 8k` (target `14k`), `Ele Max Hit >= 25k`, `max_unique_items <= 3`, **Budget `<= 150 Div`** (slot `<= 40 Div`), **Chaos Res `>= 50%`**, `min_triad_score >= 78`.
+- **Economy Preflight:** Call `hypothesis_lab(action="economy_prices", limit=5)` and `hypothesis_lab(action="economy_weights", stage=...)` to verify live unique prices, `rare_slot_market_multipliers`, and editable 2–3 affix rules. If prices are stale or user asks to refresh, follow `.agents/skills/poe2-price-sync/SKILL.md`.
 - **Non-Legacy / Current-League Uniques Only:**
   - Always pass `only_obtainable=True` to `search_entities` and `hypothesis_lab(action="unique_candidates")` (optionally `league="..."`).
   - Never equip `"No longer obtainable"` legacy uniques (`The Deepest Tower`, `Infernoclasp`, `Wylund's Stake`, etc.) and never exceed `max_unique_items`.
@@ -59,10 +62,12 @@ Call `synthesize_build(...)` on `pob2-engine-mcp` (supports `warbringer_sunder_s
 3. **PASSIVE_TREE:**
    - Route keystones, scaling/defensive notables, 2–4 Jewel Sockets, and 8/8 Ascendancy via `tree_plan(action="steiner")`.
    - Verify `hypothesis_lab(action="audit_tree")` (`dead_end_points == 0`) and discover 1–5 pt pivots/anoints via `hypothesis_lab(action="tree_alternatives")`.
-4. **GEAR & SELECTIVE UNIQUES:**
-   - Equip SQLite-realistic rares + runes/soul cores + anoint + jewels + flasks/charms.
-   - Discover obtainable uniques via `hypothesis_lab(action="unique_candidates", only_obtainable=True, focus=...)` and benchmark with `sweep_candidates(category="unique")` keeping `uniques <= max_unique_items`.
-   - Verify `build_session(action="audit_gear", stage=...)`.
+4a. **UNIQUE_GEAR (Mechanic-Enabling Uniques FIRST):**
+    - Discover obtainable, budget-fitting uniques via `hypothesis_lab(action="unique_candidates", only_obtainable=True, focus=...)` prioritizing skill synergies, non-standard defenses, and DPS multipliers (low weight on basic resists), strictly within `max_unique_price_divines` and `uniques <= max_unique_items`.
+4b. **RARE_GEAR (Patch Holes & Cheap 2–3 Affix Combos):**
+    - Fill all remaining slots with realistic SQLite-backed rares (patching Ele Res ≥ 75%, attributes, mana sustain, pool, and optional/endgame Chaos Res) + runes/soul cores + anoint + jewels + flasks/charms.
+    - Verify `build_session(action="audit_gear", stage=...)` — **zero `UNREALISTIC_AFFIX_COMBO` or `ITEM_OVER_BUDGET` flags**.
+    - Every synthesis iteration MUST perform ≥ 1 combo+price discovery pass (rewarding cheap high-ROI combos and allowing controlled Triad concessions up to `max_triad_concession` when compensated by major item cost savings, without looping).
 5. **BUFFS_CONFIG:**
    - Add Spirit buffs & debuff kit (Curse/Mark/Exposure) on Weapon Set I (`1–4` active buttons) and verify honest combat flags via `build_session(action="get_config", only_non_default=True)`.
 6. **EVALUATE ⇄ BACKTRACK Loop (Never Loop Infinitely):**
@@ -70,7 +75,8 @@ Call `synthesize_build(...)` on `pob2-engine-mcp` (supports `warbringer_sunder_s
    - If ANY hard gate or weighted target fails, route back to the responsible stage:
      - `INVALID_SKILLS` / support DPS gap → **`SKILLS`**
      - `TREE_DEAD_ENDS` / `ATTR_DEFICIT` / notable pivots → **`PASSIVE_TREE`**
-     - `LEGACY_UNIQUE` / `TOO_MANY_UNIQUES` / `ELE_RES` / `CHAOS_RES` / `MANA` / `UNREALISTIC_GEAR` / weapon DPS / EHP / Phys Max Hit → **`GEAR`**
+     - `LEGACY_UNIQUE` / `TOO_MANY_UNIQUES` / `UNIQUE_OVER_BUDGET` → **`UNIQUE_GEAR`**
+     - `UNREALISTIC_AFFIX_COMBO` / `ITEM_OVER_BUDGET` / `ELE_RES` / `CHAOS_RES` / `MANA` / `UNREALISTIC_GEAR` / weapon DPS / EHP / Phys Max Hit → **`RARE_GEAR`** (with passive tree compensation via `rank_node_combos`)
      - `SPIRIT_DEFICIT` / `NEGATIVE_LIFE_REGEN` / `TOO_MANY_BUTTONS` / debuff kit → **`BUFFS_CONFIG`**
    - Revert any mutation that worsens hard fails or crashes Triad score (greedy checkpoint guard). Stop once converged or after hitting the retry budget (`max_iterations` / `stagnation_limit`), restoring the globally best snapshot.
 7. **FINALIZE & DELIVER:**

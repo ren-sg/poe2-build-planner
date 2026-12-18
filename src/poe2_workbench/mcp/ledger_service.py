@@ -311,4 +311,65 @@ class LedgerAndHypothesisService:
                 ),
             }
 
-        return {"error": f"Unknown action {action!r}. Use list_modules, toggle_module, tree_alternatives, audit_tree, unique_candidates, or suggest_affix."}
+        if action == "economy_prices":
+            from poe2_workbench.economy import EconomyRepository, RareMarketCalibrator, Trade2LiveProvider
+
+            repo = EconomyRepository(self.cfg.sqlite_path, settings=self.cfg)
+            eff_league = league or self.cfg.economy_league
+            if query in {"sync", "sync_all"}:
+                sync_res = repo.sync_prices(source="auto", league=eff_league)
+                out: dict[str, Any] = {"synced": True, **sync_res}
+                if query == "sync_all":
+                    cal = RareMarketCalibrator(repo, settings=self.cfg)
+                    out["rare_calibration"] = cal.calibrate_anchors(league=sync_res["league"], max_anchors=16, persist_to_qdrant=False)
+                return out
+            if query == "calibrate_rares":
+                cal = RareMarketCalibrator(repo, settings=self.cfg)
+                return cal.calibrate_anchors(league=eff_league, max_anchors=16, persist_to_qdrant=False)
+            rows = repo.list_unique_prices(
+                league=league,
+                slot=slot,
+                tier=focus if focus in {"budget", "comfort_low", "comfort", "mid_endgame", "high_endgame", "chase_meta"} else "all",
+                limit=clamped,
+            )
+            rates = repo.get_currency_rates(league)
+            t2 = Trade2LiveProvider(repo.governor, repo.weights, settings=self.cfg)
+            return {
+                "league": rates.league,
+                "anchor_divines": repo.weights.anchor_divines,
+                "currency_rates_per_divine": rates.per_divine,
+                "rare_slot_market_multipliers": repo.get_slot_market_multipliers(rates.league),
+                "trade2_auth": t2.auth_configured(),
+                "rate_limit_state": repo.governor.get_status(),
+                "unique_prices": rows,
+            }
+
+        if action == "economy_weights":
+            from poe2_workbench.economy import EconomyWeightsManager
+
+            wm = EconomyWeightsManager(self.cfg.sqlite_path, self.cfg.economy_weights_path)
+            return {
+                "weights_file": str(self.cfg.economy_weights_path),
+                "anchor_divines": wm.anchor_divines,
+                "league_phase": wm.league_phase,
+                "league_phase_multiplier": wm.league_phase_multiplier,
+                "stage_budget": wm.stage_budget(stage),
+                "sorted_affix_weights": wm.get_sorted_affix_weights(slot=slot)[:clamped],
+                "sorted_combo_rules": wm.get_sorted_combo_rules(slot=slot, stage=stage)[:clamped],
+            }
+
+        if action == "rank_node_combos":
+            from poe2_workbench.hypotheses.dynamic_weights import DynamicBuildWeightProfile
+
+            profile = DynamicBuildWeightProfile(
+                archetype_signature=focus or "generic",
+                stat_weights={k.lower(): 3.0 for k in (keywords or ["spell damage", "critical hit chance", "maximum energy shield", "maximum life"])},
+            )
+            return profile.rank_strong_node_combos(
+                self.mechanics.get_tree_graph(),
+                allocated_ids=allocated_node_ids,
+                gear_pressure=goals,
+                limit=clamped,
+            )
+
+        return {"error": f"Unknown action {action!r}. Use list_modules, toggle_module, tree_alternatives, audit_tree, unique_candidates, suggest_affix, economy_prices, economy_weights, or rank_node_combos."}

@@ -1,0 +1,398 @@
+# Editable PoE2 Rare Market Anchors (maintained by agents on user request).
+# Uses official PoE2 Trade2 `equipment_filters` (pdps, edps, dps, crit, ar, es, ev, block, spirit)
+# plus explicit `stat_queries` so 1H/2H Melee, Quarterstaff, Spear, Bow, Wand/Staff & Armour are
+# calibrated cleanly without hardcoding Python.
+
+# How often (hours) an anchor is considered stale and eligible for re-calibration
+refresh_hours: 12.0
+# Safe batch size per single quick calibration run (respects 15 req/60s search window with >40% margin)
+default_batch_size: 8
+
+anchors:
+  # --- PRIORITY 1: MELEE 2H, 1H, QUARTERSTAFF, SPEAR & MELEE GEAR ---
+  - anchor_id: anchor_melee_2h_comfort
+    slot: "Weapon 1"
+    slot_category: melee_2h
+    trade2_category: weapon.twomelee
+    stage: comfort
+    label: "2H Melee Comfort (pDPS >= 500)"
+    affix_tags: [high_inc_phys]
+    equipment_filters:
+      pdps: {min: 500}
+    stat_queries: []
+    sample_mods:
+      - "130% increased Physical Damage"
+      - "Adds 35 to 68 Physical Damage"
+      - "14% increased Attack Speed"
+
+  - anchor_id: anchor_melee_2h_endgame
+    slot: "Weapon 1"
+    slot_category: melee_2h
+    trade2_category: weapon.twomelee
+    stage: endgame
+    label: "2H Melee Endgame (pDPS >= 720 + +5 Melee Skills)"
+    affix_tags: [high_inc_phys, flat_phys_weapon, skill_levels_5plus]
+    equipment_filters:
+      pdps: {min: 720}
+    stat_queries:
+      - ["# to level of all melee skills", 5.0]
+    sample_mods:
+      - "155% increased Physical Damage"
+      - "Adds 48 to 92 Physical Damage"
+      - "+5 to Level of all Melee Skills"
+
+  - anchor_id: anchor_melee_1h_comfort
+    slot: "Weapon 1"
+    slot_category: melee_1h
+    trade2_category: weapon.onemelee
+    stage: comfort
+    label: "1H Melee Comfort (pDPS >= 230)"
+    affix_tags: [speed]
+    equipment_filters:
+      pdps: {min: 230}
+    stat_queries: []
+    sample_mods:
+      - "120% increased Physical Damage"
+      - "Adds 18 to 36 Physical Damage"
+      - "15% increased Attack Speed"
+
+  - anchor_id: anchor_melee_1h_endgame
+    slot: "Weapon 1"
+    slot_category: melee_1h
+    trade2_category: weapon.onemelee
+    stage: endgame
+    label: "1H Melee Endgame (pDPS >= 350 + +3 Melee Skills)"
+    affix_tags: [high_inc_phys, skill_levels_3, speed]
+    equipment_filters:
+      pdps: {min: 350}
+    stat_queries:
+      - ["# to level of all melee skills", 3.0]
+    sample_mods:
+      - "145% increased Physical Damage"
+      - "+3 to Level of all Melee Skills"
+      - "18% increased Attack Speed"
+
+  - anchor_id: anchor_quarterstaff_comfort
+    slot: "Weapon 1"
+    slot_category: quarterstaff
+    trade2_category: weapon.warstaff
+    stage: comfort
+    label: "Quarterstaff Comfort (Total DPS >= 480)"
+    affix_tags: [speed, crit_chance]
+    equipment_filters:
+      dps: {min: 480}
+    stat_queries: []
+    sample_mods:
+      - "125% increased Physical Damage"
+      - "Adds 26 to 52 Cold Damage"
+      - "15% increased Attack Speed"
+
+  - anchor_id: anchor_quarterstaff_endgame
+    slot: "Weapon 1"
+    slot_category: quarterstaff
+    trade2_category: weapon.warstaff
+    stage: endgame
+    label: "Quarterstaff Endgame (Total DPS >= 760 + Crit >= 11%)"
+    affix_tags: [high_inc_phys, crit_chance, speed]
+    equipment_filters:
+      dps: {min: 760}
+      crit: {min: 11}
+    stat_queries: []
+    sample_mods:
+      - "155% increased Physical Damage"
+      - "Adds 38 to 76 Cold Damage"
+      - "+3.5% to Critical Hit Chance"
+      - "18% increased Attack Speed"
+
+  - anchor_id: anchor_spear_endgame
+    slot: "Weapon 1"
+    slot_category: melee_1h
+    trade2_category: weapon.spear
+    stage: endgame
+    label: "Spear Endgame (Total DPS >= 340 + Crit >= 8%)"
+    affix_tags: [high_inc_phys, crit_chance]
+    equipment_filters:
+      dps: {min: 340}
+      crit: {min: 8}
+    stat_queries: []
+    sample_mods:
+      - "140% increased Physical Damage"
+      - "+2.8% to Critical Hit Chance"
+      - "16% increased Attack Speed"
+
+  - anchor_id: anchor_melee_gloves_comfort
+    slot: "Gloves"
+    slot_category: gloves
+    trade2_category: armour.gloves
+    stage: comfort
+    label: "Melee Gloves Comfort (AS >= 10% + Life >= 70)"
+    affix_tags: [speed, high_life]
+    equipment_filters: {}
+    stat_queries:
+      - ["#% increased attack speed", 10.0]
+      - ["# to maximum life", 70.0]
+    sample_mods:
+      - "12% increased Attack Speed"
+      - "+78 to maximum Life"
+      - "+30% to Fire Resistance"
+
+  - anchor_id: anchor_melee_gloves_endgame
+    slot: "Gloves"
+    slot_category: gloves
+    trade2_category: armour.gloves
+    stage: endgame
+    label: "Melee Gloves Endgame (+2 Melee Skills + AS >= 10% + Life >= 75)"
+    affix_tags: [skill_levels_2, speed, high_life]
+    equipment_filters: {}
+    stat_queries:
+      - ["# to level of all melee skills", 2.0]
+      - ["#% increased attack speed", 10.0]
+      - ["# to maximum life", 75.0]
+    sample_mods:
+      - "+2 to Level of all Melee Skills"
+      - "12% increased Attack Speed"
+      - "+82 to maximum Life"
+
+  - anchor_id: anchor_melee_ring_endgame
+    slot: "Ring 1"
+    slot_category: ring
+    trade2_category: accessory.ring
+    stage: endgame
+    label: "Attack Ring Endgame (Flat Phys + Life >= 75 + Chaos Res >= 20%)"
+    affix_tags: [added_phys, high_life, chaos_res_high]
+    equipment_filters: {}
+    stat_queries:
+      - ["adds # to # physical damage to attacks", 14.0]
+      - ["# to maximum life", 75.0]
+      - ["#% to chaos resistance", 20.0]
+    sample_mods:
+      - "Adds 15 to 30 Physical Damage to Attacks"
+      - "+85 to maximum Life"
+      - "+22% to Chaos Resistance"
+
+  - anchor_id: anchor_amulet_melee_endgame
+    slot: "Amulet"
+    slot_category: amulet
+    trade2_category: accessory.amulet
+    stage: endgame
+    label: "Melee Amulet Endgame (+2 Melee Skills + Life >= 80)"
+    affix_tags: [skill_levels_2, high_life]
+    equipment_filters: {}
+    stat_queries:
+      - ["# to level of all melee skills", 2.0]
+      - ["# to maximum life", 80.0]
+    sample_mods:
+      - "+2 to Level of all Melee Skills"
+      - "+90 to maximum Life"
+      - "+14% to all Elemental Resistances"
+
+  - anchor_id: anchor_armour_melee_endgame
+    slot: "Body Armour"
+    slot_category: armour
+    trade2_category: armour.chest
+    stage: endgame
+    label: "Melee Body Armour Endgame (Armour >= 1100 + Life >= 100 + Chaos Res >= 20%)"
+    affix_tags: [high_life, chaos_res_high]
+    equipment_filters:
+      ar: {min: 1100}
+    stat_queries:
+      - ["# to maximum life", 100.0]
+      - ["#% to chaos resistance", 20.0]
+    sample_mods:
+      - "115% increased Armour"
+      - "+110 to maximum Life"
+      - "+22% to Chaos Resistance"
+
+  # --- PRIORITY 2: CORE JEWELLERY, BOOTS, ES ARMOUR, RANGED, CASTER & MINION ---
+  - anchor_id: anchor_ring_comfort
+    slot: "Ring 1"
+    slot_category: ring
+    trade2_category: accessory.ring
+    stage: comfort
+    label: "Comfort Ring (75+ Life + Dual 30% Ele Res)"
+    affix_tags: [high_life]
+    equipment_filters: {}
+    stat_queries:
+      - ["# to maximum life", 75.0]
+      - ["#% to fire resistance", 30.0]
+      - ["#% to cold resistance", 30.0]
+    sample_mods:
+      - "+80 to maximum Life"
+      - "+32% to Fire Resistance"
+      - "+32% to Cold Resistance"
+
+  - anchor_id: anchor_amulet_comfort
+    slot: "Amulet"
+    slot_category: amulet
+    trade2_category: accessory.amulet
+    stage: comfort
+    label: "Comfort Amulet (+35 Spirit + 75+ Life)"
+    affix_tags: [spirit_high, high_life]
+    equipment_filters: {}
+    stat_queries:
+      - ["# to spirit", 35.0]
+      - ["# to maximum life", 75.0]
+    sample_mods:
+      - "+38 to Spirit"
+      - "+85 to maximum Life"
+
+  - anchor_id: anchor_amulet_caster_endgame
+    slot: "Amulet"
+    slot_category: amulet
+    trade2_category: accessory.amulet
+    stage: endgame
+    label: "Caster Amulet Endgame (+30 Spirit + +2 Spell Skills)"
+    affix_tags: [spirit_high, skill_levels_2]
+    equipment_filters: {}
+    stat_queries:
+      - ["# to spirit", 30.0]
+      - ["# to level of all spell skills", 2.0]
+    sample_mods:
+      - "+34 to Spirit"
+      - "+2 to Level of all Spell Skills"
+      - "+75 to maximum Life"
+
+  - anchor_id: anchor_boots_comfort
+    slot: "Boots"
+    slot_category: boots
+    trade2_category: armour.boots
+    stage: comfort
+    label: "Comfort Boots (30% MS + 80+ Life + 30% Ele Res)"
+    affix_tags: [move_speed_30, high_life]
+    equipment_filters: {}
+    stat_queries:
+      - ["#% increased movement speed", 30.0]
+      - ["# to maximum life", 80.0]
+      - ["#% to fire resistance", 30.0]
+    sample_mods:
+      - "30% increased Movement Speed"
+      - "+85 to maximum Life"
+      - "+32% to Fire Resistance"
+
+  - anchor_id: anchor_boots_endgame
+    slot: "Boots"
+    slot_category: boots
+    trade2_category: armour.boots
+    stage: endgame
+    label: "Endgame Boots (35% MS + 20%+ Chaos Res + 85+ Life)"
+    affix_tags: [move_speed_35, chaos_res_high, high_life]
+    equipment_filters: {}
+    stat_queries:
+      - ["#% increased movement speed", 35.0]
+      - ["#% to chaos resistance", 20.0]
+      - ["# to maximum life", 85.0]
+    sample_mods:
+      - "35% increased Movement Speed"
+      - "+22% to Chaos Resistance"
+      - "+95 to maximum Life"
+
+  - anchor_id: anchor_armour_es_endgame
+    slot: "Body Armour"
+    slot_category: armour
+    trade2_category: armour.chest
+    stage: endgame
+    label: "ES Body Armour Endgame (ES >= 450 + Chaos Res >= 20%)"
+    affix_tags: [high_es, chaos_res_high]
+    equipment_filters:
+      es: {min: 450}
+    stat_queries:
+      - ["#% to chaos resistance", 20.0]
+    sample_mods:
+      - "110% increased Energy Shield"
+      - "+95 to maximum Energy Shield"
+      - "+22% to Chaos Resistance"
+
+  - anchor_id: anchor_ranged_bow_endgame
+    slot: "Weapon 1"
+    slot_category: ranged_weapon
+    trade2_category: weapon.bow
+    stage: endgame
+    label: "Endgame Bow (DPS >= 450 + +3 Projectile Skills)"
+    affix_tags: [high_inc_phys, skill_levels_3]
+    equipment_filters:
+      dps: {min: 450}
+    stat_queries:
+      - ["# to level of all projectile skills", 3.0]
+    sample_mods:
+      - "150% increased Physical Damage"
+      - "+3 to Level of all Projectile Skills"
+      - "16% increased Attack Speed"
+
+  - anchor_id: anchor_caster_wand_comfort
+    slot: "Weapon 1"
+    slot_category: caster_1h
+    trade2_category: weapon.wand
+    stage: comfort
+    label: "Caster Wand Comfort (+3 Ele Spell + 25%+ more Spell Dmg)"
+    affix_tags: [skill_levels_3, speed]
+    equipment_filters: {}
+    stat_queries:
+      - ["# to level of all lightning spell skills", 3.0]
+      - ["explicit.stat_586295982", 25.0]
+    sample_mods:
+      - "+3 to Level of all Lightning Spell Skills"
+      - "28% more Spell Damage"
+      - "16% increased Cast Speed"
+
+  - anchor_id: anchor_caster_wand_endgame
+    slot: "Weapon 1"
+    slot_category: caster_1h
+    trade2_category: weapon.wand
+    stage: endgame
+    label: "Caster Wand Endgame (+4 Ele Spell + 35%+ more Spell + Extra)"
+    affix_tags: [skill_levels_4, high_spell_dmg, gain_extra_dmg]
+    equipment_filters: {}
+    stat_queries:
+      - ["# to level of all lightning spell skills", 4.0]
+      - ["explicit.stat_586295982", 35.0]
+      - ["gain #% of damage as extra lightning damage", 20.0]
+    sample_mods:
+      - "+4 to Level of all Lightning Spell Skills"
+      - "40% more Spell Damage"
+      - "Gain 24% of Damage as Extra Lightning Damage"
+
+  - anchor_id: anchor_minion_sceptre_endgame
+    slot: "Weapon 1"
+    slot_category: minion_sceptre
+    trade2_category: weapon.sceptre
+    stage: endgame
+    label: "Minion Sceptre Endgame (+4 Minion Skills + 30%+ Spirit)"
+    affix_tags: [skill_levels_4, spirit_high]
+    equipment_filters: {}
+    stat_queries:
+      - ["# to level of all minion skills", 4.0]
+      - ["#% increased spirit", 30.0]
+    sample_mods:
+      - "+4 to Level of all Minion Skills"
+      - "35% increased Spirit"
+
+  - anchor_id: anchor_offhand_focus_endgame
+    slot: "Weapon 2"
+    slot_category: offhand_focus
+    trade2_category: armour.focus
+    stage: endgame
+    label: "Caster Focus Endgame (ES >= 200 + +2 Spell Skills)"
+    affix_tags: [high_es, skill_levels_2]
+    equipment_filters:
+      es: {min: 200}
+    stat_queries:
+      - ["# to level of all spell skills", 2.0]
+    sample_mods:
+      - "+2 to Level of all Spell Skills"
+      - "90% increased Energy Shield"
+      - "+75 to maximum Energy Shield"
+
+  - anchor_id: anchor_jewel_endgame
+    slot: "Jewel:1"
+    slot_category: jewel
+    trade2_category: jewel
+    stage: endgame
+    label: "Rare Jewel Endgame (12%+ Max ES + 15%+ Crit Multi)"
+    affix_tags: [high_es, crit_multi]
+    equipment_filters: {}
+    stat_queries:
+      - ["#% increased maximum energy shield", 12.0]
+      - ["#% increased critical damage bonus", 15.0]
+    sample_mods:
+      - "14% increased maximum Energy Shield"
+      - "18% increased Critical Damage Bonus"

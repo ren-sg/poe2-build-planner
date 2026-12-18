@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 from dataclasses import dataclass
@@ -15,13 +16,18 @@ SINGLE_NUM_RE = re.compile(r"(?<![A-Za-z])(\d+(?:\.\d+)?)")
 
 STAGE_GEAR_BUDGETS: dict[str, dict[str, Any]] = {
     "budget": {
-        "label": "Budget (League-Start / Early Maps)",
+        "label": "Budget (League-Start / Early Maps, <= 10 Div)",
         "target_affixes": (3, 4),
         "max_affixes": 4,
         "max_t1_per_item": 0,
         "max_t2_per_item": 1,
         "max_chase_mods_per_item": 1,
-        "max_chase_mods_weapon": 2,
+        "max_chase_mods_weapon": 1,
+        "max_expensive_2mod_combos": 0,
+        "max_expensive_3mod_combos": 0,
+        "max_build_cost_div": 10.0,
+        "max_item_cost_div": 2.5,
+        "max_unique_cost_div": 2.5,
         "allow_legacy_runes": False,
         "target_tier_range": (4, 6),
         "roll_pct_range": (0.35, 0.60),
@@ -33,13 +39,18 @@ STAGE_GEAR_BUDGETS: dict[str, dict[str, Any]] = {
         "expect_charms": True,
     },
     "comfort": {
-        "label": "Comfort Breakpoint (Mid-Budget T15+ / Pinnacle Entry)",
+        "label": "Comfort Breakpoint (Mid-Budget T15+ / Pinnacle Entry, <= 25 Div)",
         "target_affixes": (4, 5),
         "max_affixes": 5,
         "max_t1_per_item": 1,
         "max_t2_per_item": 2,
-        "max_chase_mods_per_item": 2,
-        "max_chase_mods_weapon": 3,
+        "max_chase_mods_per_item": 1,
+        "max_chase_mods_weapon": 2,
+        "max_expensive_2mod_combos": 1,
+        "max_expensive_3mod_combos": 0,
+        "max_build_cost_div": 25.0,
+        "max_item_cost_div": 6.0,
+        "max_unique_cost_div": 6.0,
         "allow_legacy_runes": False,
         "target_tier_range": (2, 4),
         "roll_pct_range": (0.45, 0.70),
@@ -51,13 +62,18 @@ STAGE_GEAR_BUDGETS: dict[str, dict[str, Any]] = {
         "expect_charms": True,
     },
     "endgame": {
-        "label": "Optimal Endgame (High-Investment Achievable Trade/Craft, No Mirror 6xT1)",
+        "label": "Optimal Endgame (High-Investment Achievable Trade/Craft, <= 150 Div, No Mirror 6xT1)",
         "target_affixes": (5, 6),
         "max_affixes": 6,
         "max_t1_per_item": 2,
         "max_t2_per_item": 4,
-        "max_chase_mods_per_item": 3,
-        "max_chase_mods_weapon": 4,
+        "max_chase_mods_per_item": 2,
+        "max_chase_mods_weapon": 3,
+        "max_expensive_2mod_combos": 2,
+        "max_expensive_3mod_combos": 1,
+        "max_build_cost_div": 150.0,
+        "max_item_cost_div": 40.0,
+        "max_unique_cost_div": 45.0,
         "allow_legacy_runes": True,
         "target_tier_range": (1, 3),
         "roll_pct_range": (0.55, 0.80),
@@ -138,15 +154,46 @@ class AffixTier:
     weight_keys: frozenset[str]
     tier_rank: int
     total_tiers: int
+    weight_pairs: tuple[tuple[str, int], ...] = ()
+
+    def spawn_weight_for_slot(self, slot_hints: set[str] | None = None) -> int:
+        """Resolve spawn weight for a slot/base hint.
+
+        PoB2's `ModItem.lua` currently exports binary `weightVal` (`1` = spawnable, `0` = blocked)
+        for most affixes. When real numeric weights (> 1) are present, return them directly;
+        when binary (`<= 1`), use tier_rank + ilvl scarcity weighting.
+        """
+        if self.weight_pairs:
+            hints = slot_hints or set()
+            matched = [w for k, w in self.weight_pairs if (not hints or k in hints) and w > 0]
+            if not matched:
+                matched = [w for _, w in self.weight_pairs if w > 0]
+            if matched and max(matched) > 1:
+                return max(matched)
+        # Tier + ilvl analytical weight proxy (standard PoE2 spawn curve)
+        base = 1000
+        if self.total_tiers >= 3:
+            if self.tier_rank == 1:
+                base = 150
+            elif self.tier_rank == 2:
+                base = 350
+            elif self.tier_rank == 3:
+                base = 600
+        if self.level >= 80:
+            base = max(50, int(base * 0.45))
+        elif self.level >= 72:
+            base = max(80, int(base * 0.70))
+        return base
 
 
 class AffixCatalog:
-    """In-memory index of PoE2 Item and Jewel affix tiers from SQLite."""
+    """In-memory index of PoE2 Item and Jewel affix tiers from SQLite with spawn-weight rarity math."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self.by_template: dict[str, list[AffixTier]] = {}
         self.all_tiers: list[AffixTier] = []
+        self._slot_pool_weights: dict[tuple[str, str], int] = {}
         self._load()
 
     def _load(self) -> None:
@@ -169,7 +216,12 @@ class AffixCatalog:
             affix_group = str(data.get("affix_group") or "")
             affix_type = str(data.get("affix_type") or "Unknown")
             level = int(data.get("level") or 1)
-            wkeys = frozenset(str(k).lower() for k in (data.get("weight_keys") or []))
+            raw_wkeys = [str(k).lower() for k in (data.get("weight_keys") or [])]
+            raw_wvals = [int(v) for v in (data.get("weight_vals") or []) if isinstance(v, (int, float))]
+            wpairs = tuple(
+                (k, int(v)) for k, v in zip(raw_wkeys, raw_wvals, strict=False) if k
+            )
+            wkeys = frozenset(raw_wkeys)
 
             lines = [ln.strip() for ln in str(summary_mods).splitlines() if ln.strip()]
             for ln in lines:
@@ -188,6 +240,7 @@ class AffixCatalog:
                         "template": tmpl,
                         "ranges": ranges,
                         "weight_keys": wkeys,
+                        "weight_pairs": wpairs,
                         "is_special": is_special,
                         "is_hybrid": len(lines) > 1,
                     }
@@ -217,9 +270,31 @@ class AffixCatalog:
                     weight_keys=e["weight_keys"],
                     tier_rank=band_to_rank[e["ranges"]],
                     total_tiers=total_tiers,
+                    weight_pairs=e["weight_pairs"],
                 )
                 self.by_template.setdefault(tmpl, []).append(tier)
                 self.all_tiers.append(tier)
+
+        # Precompute realistic single-base spawn weight pool per (slot_key, affix_type).
+        # Because `weapon 1` spans ~11 distinct weapon classes, average per weight_key rather than
+        # summing all weapon classes together into a single inflated denominator.
+        for slot_key, hints in SLOT_TO_WEIGHT_HINTS.items():
+            for atype in ("Prefix", "Suffix"):
+                per_key_totals: dict[str, int] = {}
+                for t in self.all_tiers:
+                    if t.category != "Item" or t.affix_type != atype:
+                        continue
+                    overlap = t.weight_keys & hints
+                    if not overlap:
+                        continue
+                    w = t.spawn_weight_for_slot(hints)
+                    for k in overlap:
+                        per_key_totals[k] = per_key_totals.get(k, 0) + w
+                if per_key_totals:
+                    avg_pool = int(sum(per_key_totals.values()) / len(per_key_totals))
+                    self._slot_pool_weights[(slot_key, atype)] = max(18_000, min(avg_pool, 90_000))
+                else:
+                    self._slot_pool_weights[(slot_key, atype)] = 24_000
 
     def match_mod_line(self, line: str, slot: str | None = None, is_jewel: bool = False) -> dict[str, Any]:
         tmpl = normalize_template(line)
@@ -270,6 +345,12 @@ class AffixCatalog:
         if best_tier is None:
             best_tier, best_roll_pct = cat_cands[0], 0.5
 
+        spawn_w = best_tier.spawn_weight_for_slot(slot_hints)
+        slot_key = (slot or "").lower()
+        pool_w = self._slot_pool_weights.get((slot_key, best_tier.affix_type), 24_000)
+        single_prob = min(0.5, max(1e-5, spawn_w / max(pool_w, 1)))
+        scarcity = round(-math.log10(single_prob), 3)
+
         return {
             "line": line,
             "matched": True,
@@ -281,6 +362,33 @@ class AffixCatalog:
             "roll_pct": round(float(best_roll_pct), 3) if best_roll_pct is not None else None,
             "tier_template": best_tier.line,
             "over_rolled": bool(best_roll_pct is not None and best_roll_pct > 1.01),
+            "spawn_weight": spawn_w,
+            "slot_pool_weight": pool_w,
+            "single_roll_prob": round(single_prob, 6),
+            "scarcity_score": scarcity,
+        }
+
+    def estimate_combo_joint_rarity(
+        self, matched_mods: list[dict[str, Any]], *, top_k: int = 3
+    ) -> dict[str, Any]:
+        """Compute joint rarity of co-occurring top scarce affixes on a single rare item."""
+        valid = [m for m in matched_mods if m.get("matched") and m.get("scarcity_score") is not None]
+        if not valid:
+            return {"top_scarcity_sum": 0.0, "joint_prob": 1.0, "expected_rolls": 1, "high_ilvl_count": 0}
+        ordered = sorted(valid, key=lambda m: float(m.get("scarcity_score", 0.0)), reverse=True)
+        picked = ordered[:top_k]
+        joint_prob = 1.0
+        for m in picked:
+            joint_prob *= max(1e-5, float(m.get("single_roll_prob", 0.05)))
+        # Account for 3-prefix/3-suffix draw opportunities (~3x per mod)
+        eff_prob = min(1.0, joint_prob * (3.0 ** len(picked)))
+        expected_rolls = int(min(10_000_000, max(1.0, round(1.0 / max(eff_prob, 1e-7)))))
+        high_ilvl = sum(1 for m in valid if int(m.get("ilvl") or 1) >= 78)
+        return {
+            "top_scarcity_sum": round(sum(float(m["scarcity_score"]) for m in picked), 3),
+            "joint_prob": round(eff_prob, 8),
+            "expected_rolls": expected_rolls,
+            "high_ilvl_count": high_ilvl,
         }
 
     def suggest_rolls(

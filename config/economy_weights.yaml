@@ -1,0 +1,291 @@
+# Editable PoE2 Economy Weights, Price Anchor, Stage Budgets & Rare 2-3 Affix Combo Rules
+# Changes here take effect immediately and sync into SQLite `economy_weights`.
+
+# Continuous price_weight anchor: `anchor_divines` Divine Orbs = 100.0 weight (float/double).
+# Example: with anchor_divines = 100.0 -> 1 Div = 1.000, 25 Div = 25.000, 10 Chaos (~0.05 Div) = 0.050.
+price_weight_anchor_divines: 100.0
+
+# Active league phase multiplier (adjust % during league lifecycle)
+league_phase: mid_league
+league_phase_multipliers:
+  day1_3: 1.45
+  week1_2: 1.25
+  mid_league: 1.00
+  late_league: 0.75
+
+# Offline fallback currency rates (overridden automatically by `workbench prices-sync` from poe.ninja)
+default_currency_rates_per_divine:
+  Divine Orb: 1.0
+  Exalted Orb: 180.0
+  Chaos Orb: 45.0
+  Orb of Alchemy: 320.0
+  Regal Orb: 260.0
+  Vaal Orb: 90.0
+  Mirror of Kalandra: 0.002
+
+# Stage Divine budgets and Chaos Resistance policy (fully editable)
+stage_budgets:
+  budget:
+    max_build_div: 10.0
+    max_single_item_div: 2.5
+    max_unique_div: 2.5
+    max_expensive_2mod_combos: 0
+    max_expensive_3mod_combos: 0
+    require_chaos_res: false
+    min_chaos_res: 0.0
+    target_chaos_res: 0.0
+  comfort:
+    max_build_div: 25.0
+    max_single_item_div: 6.0
+    max_unique_div: 6.0
+    max_expensive_2mod_combos: 1
+    max_expensive_3mod_combos: 0
+    require_chaos_res: false
+    min_chaos_res: 0.0
+    target_chaos_res: 15.0
+  endgame:
+    max_build_div: 150.0
+    max_single_item_div: 40.0
+    max_unique_div: 45.0
+    max_expensive_2mod_combos: 2
+    max_expensive_3mod_combos: 1
+    require_chaos_res: true
+    min_chaos_res: 50.0
+    target_chaos_res: 60.0
+
+# Unique baseline tiers (editable % weight of anchor_divines when live poe.ninja price is absent)
+# Live poe.ninja / poe2scout prices override estimates, while `always_chase_meta` enforces realistic floors.
+unique_baseline_tiers:
+  always_chase_meta:
+    base_weight_pct: 65.0
+    min_div_floor: 20.0
+    items:
+      - Astramentis
+      - Headhunter
+      - Ingenuity
+      - Kalandra's Touch
+      - Temporalis
+      - Morior Invictus
+      - Dream Fragments
+      - The Adorned
+      - Rite of Passage
+      - Original Sin
+  # Multi-variant jewels whose true price depends heavily on the rolled keystone/passive/skill;
+  # poe2scout reports floor price for common rolls, so verify specific rolls via guarded_live Trade2.
+  variant_dependent_uniques:
+    - Against the Darkness
+    - Controlled Metamorphosis
+    - From Nothing
+    - Megalomaniac
+    - Prism of Belief
+    - Voices
+  meta_high:
+    base_weight_pct: 12.0
+    min_div_floor: 3.0
+    items:
+      - Hand of Wisdom and Action
+      - Melting Maelstrom
+      - Choir of the Storm
+      - Olroth's Resolve
+      - Pillar of the Caged God
+      - Polcirkeln
+      - Blink
+  comfort_mid:
+    base_weight_pct: 2.0
+    min_div_floor: 0.35
+    items:
+      - Atziri's Disdain
+      - Beacon of Azis
+      - Cloak of Flame
+      - Ghostwrithe
+      - Everlasting Gaze
+      - Svalinn
+      - Kitoko's Current
+  budget_common:
+    base_weight_pct: 0.25
+    min_div_floor: 0.05
+    items: []
+
+# Sorted rare affix demand weights (0..100, editable)
+rare_affix_weights:
+  skill_levels_5plus:
+    weight: 98.0
+    base_div: 4.5
+    slots: [weapon, amulet, focus]
+  skill_levels_4:
+    weight: 84.0
+    base_div: 1.8
+    slots: [weapon, focus]
+  skill_levels_3:
+    weight: 60.0
+    base_div: 0.55
+    slots: [weapon, amulet, focus]
+  skill_levels_2:
+    weight: 42.0
+    base_div: 0.25
+    slots: [amulet, gloves, helmet, focus, weapon]
+  high_spell_dmg:
+    weight: 82.0
+    base_div: 1.6
+    slots: [weapon, focus]
+  gain_extra_dmg:
+    weight: 85.0
+    base_div: 2.0
+    slots: [weapon, focus, amulet]
+  high_inc_phys:
+    weight: 86.0
+    base_div: 2.2
+    slots: [weapon]
+  flat_phys_weapon:
+    weight: 74.0
+    base_div: 1.1
+    slots: [weapon]
+  flat_ele_weapon:
+    weight: 62.0
+    base_div: 0.6
+    slots: [weapon]
+  spirit_high:
+    weight: 78.0
+    base_div: 1.4
+    slots: [amulet, body_armour, weapon]
+  crit_chance:
+    weight: 76.0
+    base_div: 1.0
+    slots: [weapon, amulet, helmet, gloves, focus]
+  crit_multi:
+    weight: 74.0
+    base_div: 1.0
+    slots: [weapon, amulet, gloves, focus]
+  speed:
+    weight: 68.0
+    base_div: 0.8
+    slots: [weapon, gloves, rings, amulet]
+  move_speed_35:
+    weight: 80.0
+    base_div: 1.8
+    slots: [boots]
+  move_speed_30:
+    weight: 54.0
+    base_div: 0.45
+    slots: [boots]
+  chaos_res_high:
+    weight: 62.0
+    base_div: 0.65
+    slots: [ring, belt, helmet, boots, body_armour, gloves, amulet]
+  high_es:
+    weight: 66.0
+    base_div: 0.85
+    slots: [body_armour, helmet, boots, gloves, focus, shield]
+  high_life:
+    weight: 55.0
+    base_div: 0.45
+    slots: [body_armour, helmet, boots, gloves, belt, ring, amulet]
+  pct_life:
+    weight: 64.0
+    base_div: 0.8
+    slots: [body_armour, amulet, belt]
+  added_phys:
+    weight: 56.0
+    base_div: 0.5
+    slots: [ring, gloves, amulet]
+
+# Expensive 2-mod and 3-mod affix combinations (multiplicative scarcity & trade-jackpot guard)
+expensive_affix_combos:
+  - id: caster_weapon_triple_jackpot
+    label: "Caster Weapon Triple Jackpot (+4/+5 Skills + High Spell Dmg + Gain as Extra)"
+    slots: ["weapon 1", "weapon 2"]
+    required_tags: ["skill_levels_4plus", "high_spell_dmg", "gain_extra_dmg"]
+    arity: 3
+    multiplier: 8.5
+    min_divines: 45.0
+    forbid_in: ["budget", "comfort"]
+  - id: caster_weapon_plus5_with_extra_or_spell
+    label: "Caster Weapon +5 Skills + High Spell/Extra"
+    slots: ["weapon 1", "weapon 2"]
+    required_tags: ["skill_levels_5plus", "high_spell_dmg"]
+    arity: 2
+    multiplier: 5.5
+    min_divines: 18.0
+    forbid_in: ["budget", "comfort"]
+  - id: caster_weapon_plus5_with_extra
+    label: "Caster Weapon +5 Skills + Gain as Extra"
+    slots: ["weapon 1", "weapon 2"]
+    required_tags: ["skill_levels_5plus", "gain_extra_dmg"]
+    arity: 2
+    multiplier: 5.8
+    min_divines: 20.0
+    forbid_in: ["budget", "comfort"]
+  - id: caster_weapon_double_high_spell_extra
+    label: "Caster Weapon High Spell Dmg + Gain as Extra + Crit/Speed"
+    slots: ["weapon 1", "weapon 2"]
+    required_tags: ["high_spell_dmg", "gain_extra_dmg", "speed_or_crit"]
+    arity: 3
+    multiplier: 4.5
+    min_divines: 14.0
+    forbid_in: ["budget", "comfort"]
+  - id: caster_weapon_4skills_spell
+    label: "Caster Weapon +4 Skills + High Spell Dmg"
+    slots: ["weapon 1", "weapon 2"]
+    required_tags: ["skill_levels_4plus", "high_spell_dmg"]
+    arity: 2
+    multiplier: 3.0
+    min_divines: 5.5
+    forbid_in: ["budget"]
+  - id: caster_weapon_4skills_extra
+    label: "Caster Weapon +4 Skills + Gain as Extra"
+    slots: ["weapon 1", "weapon 2"]
+    required_tags: ["skill_levels_4plus", "gain_extra_dmg"]
+    arity: 2
+    multiplier: 3.2
+    min_divines: 6.5
+    forbid_in: ["budget", "comfort"]
+  - id: attack_weapon_triple_phys_crit
+    label: "Attack Weapon Triple Phys + Crit + Speed"
+    slots: ["weapon 1"]
+    required_tags: ["high_inc_phys", "flat_phys_weapon", "crit_chance"]
+    arity: 3
+    multiplier: 6.5
+    min_divines: 28.0
+    forbid_in: ["budget", "comfort"]
+  - id: attack_weapon_quad_dps
+    label: "Attack Weapon High Phys + Speed + Crit Multi"
+    slots: ["weapon 1"]
+    required_tags: ["high_inc_phys", "speed", "crit_multi"]
+    arity: 3
+    multiplier: 5.0
+    min_divines: 18.0
+    forbid_in: ["budget", "comfort"]
+  - id: amulet_spirit_skills_crit
+    label: "Amulet +Spirit + +Skill Levels + Crit"
+    slots: ["amulet"]
+    required_tags: ["spirit_high", "skill_levels_any", "crit_any"]
+    arity: 3
+    multiplier: 6.0
+    min_divines: 22.0
+    forbid_in: ["budget", "comfort"]
+  - id: amulet_spirit_skills
+    label: "Amulet +Spirit + +Skill Levels"
+    slots: ["amulet"]
+    required_tags: ["spirit_high", "skill_levels_any"]
+    arity: 2
+    multiplier: 3.4
+    min_divines: 7.5
+    forbid_in: ["budget", "comfort"]
+  - id: boots_ms35_chaos_defense
+    label: "Boots 35% Move Speed + High Chaos Res + High Pool"
+    slots: ["boots"]
+    required_tags: ["move_speed_35", "chaos_res_high", "high_pool"]
+    arity: 3
+    multiplier: 4.0
+    min_divines: 10.0
+    forbid_in: ["budget", "comfort"]
+
+# Value-vs-Triad reward & controlled concession tuning
+tradeoff_rewards:
+  w_economy: 0.15
+  max_triad_concession: 2.5
+  min_cost_drop_pct_for_concession: 0.25
+  cheap_combo_reward_cap: 6.0
+  cheap_combo_reward_per_discovery: 1.5
+  unique_resist_weight: 0.25
+  unique_mechanic_weight: 1.35

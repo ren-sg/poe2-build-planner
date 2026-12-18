@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from poe2_workbench.economy.combo_explorer import ComboPassResult, GearComboExplorer
 from poe2_workbench.engine.sessions import BuildSessionManager
 from poe2_workbench.graphs.tree_graph import PassiveTreeGraph
 from poe2_workbench.hypotheses.tree_alternatives import PassiveTreeAdvisor
-from poe2_workbench.hypotheses.unique_experiments import UniqueAdvisor
 from poe2_workbench.search.collections import QdrantKnowledgeStore
 from poe2_workbench.synthesis.evaluator import WeightedBuildEvaluator
 from poe2_workbench.synthesis.models import (
@@ -29,10 +29,11 @@ class RepairOutcome:
     new_evaluation: EvaluationResult
     qdrant_hint: str = ""
     ops_applied: list[dict[str, Any]] | None = None
+    cheap_discovery: bool = False
 
 
 class StageRepairEngine:
-    """Executes targeted, greedy-verified stage repairs when the FSM backtracks from EVALUATE."""
+    """Executes targeted, value-aware greedy-verified stage repairs when the FSM backtracks from EVALUATE."""
 
     def __init__(
         self,
@@ -44,8 +45,9 @@ class StageRepairEngine:
         self.manager = manager
         self.evaluator = evaluator
         self.knowledge_store = knowledge_store
+        self.combo_explorer = GearComboExplorer(manager, evaluator.valuator, knowledge_store=knowledge_store)
         self.used_repair_names: set[str] = set()
-        self.tested_uniques: set[str] = set()
+        self.tested_uniques: set[str] = self.combo_explorer.tested_uniques
 
     def _query_qdrant_hint(self, diagnosis: DiagnosisItem, archetype: str) -> str:
         if self.knowledge_store is None:
@@ -85,14 +87,17 @@ class StageRepairEngine:
         baseline_eval: EvaluationResult,
         *,
         focus_diagnosis: DiagnosisItem,
+        allow_value_concession: bool = True,
+        bonus_discovery: bool = False,
     ) -> tuple[bool, EvaluationResult]:
-        """Apply ops tentatively; keep ONLY if it improves rank or solves the focused hard fail without regressions."""
+        """Apply ops tentatively; keep if it improves rank, solves focus, or yields a valuable cheaper combo."""
         sess = self.manager.get(session_id)
         backup_xml = sess.xml
         backup_sc = dict(sess.scorecard)
         try:
             self.manager.patch(session_id, ops, return_mode="delta")
-            new_eval = self.evaluator.evaluate(session_id, targets)
+            cand_disc = self.combo_explorer.cheap_discoveries + (1 if bonus_discovery else 0)
+            new_eval = self.evaluator.evaluate(session_id, targets, cheap_combo_discoveries=cand_disc)
         except Exception:
             sess.xml = backup_xml
             sess.scorecard = backup_sc
@@ -104,6 +109,20 @@ class StageRepairEngine:
         no_new_hard_fails = new_eval.hard_fail_count <= baseline_eval.hard_fail_count
         no_triad_crash = new_eval.triad_score >= baseline_eval.triad_score - 0.5
         triad_improved = new_eval.triad_score > baseline_eval.triad_score + 0.15
+
+        # Value trade-off acceptance: allow controlled Triad/DPS/Defense dip (<= max_triad_concession)
+        # when compensated by meaningfully cheaper/realistic items while staying above hard floors!
+        cost_before = max(baseline_eval.estimated_total_divines, 0.01)
+        cost_after = new_eval.estimated_total_divines
+        cost_drop_pct = (cost_before - cost_after) / cost_before
+        value_concession_ok = (
+            allow_value_concession
+            and no_new_hard_fails
+            and cost_drop_pct >= 0.20
+            and new_eval.triad_score >= baseline_eval.triad_score - targets.max_triad_concession
+            and new_eval.value_adjusted_score >= baseline_eval.value_adjusted_score - 0.10
+        )
+
         dps_jump = (
             focus_diagnosis.repair_tag == "dps_deficit"
             and new_eval.full_dps > baseline_eval.full_dps * 1.04
@@ -126,9 +145,12 @@ class StageRepairEngine:
             or (improved_rank and no_triad_crash)
             or (solved_focus and no_new_hard_fails and no_triad_crash)
             or (triad_improved and no_new_hard_fails)
+            or value_concession_ok
             or dps_jump
             or def_jump
         ):
+            if bonus_discovery and cost_after <= cost_before:
+                self.combo_explorer.cheap_discoveries += 1
             return True, new_eval
 
         sess.xml = backup_xml
@@ -141,11 +163,18 @@ class StageRepairEngine:
         stage: BuildStage,
         diagnosis: DiagnosisItem,
     ) -> list[StageRepairOption]:
-        # Prefer stage-matching options whose repair_tags match the diagnosis first
+        # Prefer stage-matching options (with backwards-compatible mapping for legacy BuildStage.GEAR)
         matching: list[StageRepairOption] = []
         secondary: list[StageRepairOption] = []
         for opt in blueprint.repair_options:
-            if opt.name in self.used_repair_names or opt.stage != stage:
+            if opt.name in self.used_repair_names:
+                continue
+            has_unique_op = any(bool(op.get("unique_name")) for op in opt.ops)
+            stage_ok = opt.stage == stage or (
+                opt.stage == BuildStage.GEAR
+                and ((stage == BuildStage.UNIQUE_GEAR and has_unique_op) or (stage == BuildStage.RARE_GEAR and not has_unique_op))
+            )
+            if not stage_ok:
                 continue
             if diagnosis.repair_tag in opt.repair_tags or "any" in opt.repair_tags:
                 matching.append(opt)
@@ -223,8 +252,11 @@ class StageRepairEngine:
         if stage == BuildStage.PASSIVE_TREE:
             return self._dynamic_tree_pivot(session_id, targets, baseline_eval, diagnosis, hint)
 
-        if stage == BuildStage.GEAR:
-            return self._dynamic_gear_and_unique_repair(session_id, blueprint, targets, baseline_eval, diagnosis, hint)
+        if stage == BuildStage.UNIQUE_GEAR:
+            return self._dynamic_unique_gear_repair(session_id, blueprint, targets, baseline_eval, diagnosis, hint)
+
+        if stage in {BuildStage.RARE_GEAR, BuildStage.GEAR}:
+            return self._dynamic_rare_gear_repair(session_id, blueprint, targets, baseline_eval, diagnosis, hint)
 
         if stage == BuildStage.BUFFS_CONFIG:
             return self._dynamic_buffs_repair(session_id, targets, baseline_eval, diagnosis, hint)
@@ -367,7 +399,7 @@ class StageRepairEngine:
                 )
         return RepairOutcome(False, "Tree pivot sweep found no net-positive allocation", BuildStage.PASSIVE_TREE, baseline_eval, hint)
 
-    def _dynamic_gear_and_unique_repair(
+    def _dynamic_unique_gear_repair(
         self,
         session_id: str,
         blueprint: BuildBlueprint,
@@ -376,86 +408,298 @@ class StageRepairEngine:
         diagnosis: DiagnosisItem,
         hint: str,
     ) -> RepairOutcome:
-        # 1. Auto-eject any legacy/unobtainable unique by replacing its slot with a realistic rare
+        """Stage 4a UNIQUE_GEAR repair: eject legacy/over-budget uniques or equip budget mechanic-enablers."""
+        # 1. Eject unobtainable legacy uniques or over-budget uniques into realistic rare fallback
+        eject_slots: list[tuple[str, str]] = []
         if diagnosis.code == "LEGACY_UNIQUE_EQUIPPED" and baseline_eval.legacy_uniques:
-            legacy_slots = [
-                str(u.get("slot"))
-                for u in baseline_eval.uniques_equipped
-                if u.get("is_obtainable") is False and u.get("slot")
-            ]
-            if legacy_slots:
-                slot = legacy_slots[0]
-                fallback_base = {
-                    "Helmet": "Grinning Mask",
-                    "Body Armour": "Warlord Cuirass",
-                    "Gloves": "Secured Wraps",
-                    "Boots": "Daggerfoot Shoes",
-                    "Belt": "Fine Belt",
-                }.get(slot, "Grinning Mask")
-                ops = [
-                    {
-                        "op": "equip_item",
-                        "slot": slot,
-                        "base_name": fallback_base,
-                        "item_name": f"Current League {fallback_base}",
-                        "quality": 20,
-                        "sockets": 1,
-                        "runes": ["Greater Body Rune"],
-                        "mods": [
-                            "+105 to maximum Life",
-                            "+35% to Fire Resistance",
-                            "+35% to Cold Resistance",
-                            "+22% to Chaos Resistance",
-                        ],
-                    }
-                ]
-                ok, ev = self._try_candidate_ops(session_id, ops, targets, baseline_eval, focus_diagnosis=diagnosis)
+            for u in baseline_eval.uniques_equipped:
+                if u.get("is_obtainable") is False and u.get("slot"):
+                    eject_slots.append((str(u["slot"]), f"legacy unique '{u.get('name')}'"))
+        elif diagnosis.code == "UNIQUE_OVER_BUDGET":
+            for ou in (baseline_eval.economy_audit.get("over_budget_uniques") or []):
+                if ou.get("slot"):
+                    eject_slots.append((str(ou["slot"]), f"over-budget unique '{ou.get('name')}' ({ou.get('estimated_divines')} Div)"))
+        elif diagnosis.code == "TOO_MANY_UNIQUES" and baseline_eval.uniques_equipped:
+            last_u = baseline_eval.uniques_equipped[-1]
+            if last_u.get("slot"):
+                eject_slots.append((str(last_u["slot"]), f"excess unique '{last_u.get('name')}'"))
+
+        for slot, reason in eject_slots[:2]:
+            alts = self.combo_explorer.build_budget_rare_alternatives(
+                slot, stage=targets.stage_preset, is_caster=("spell" in blueprint.archetype.lower())
+            )
+            for alt in alts[:2]:
+                ops = [alt["op"]]
+                ok, ev = self._try_candidate_ops(
+                    session_id, ops, targets, baseline_eval, focus_diagnosis=diagnosis, bonus_discovery=True
+                )
                 if ok:
+                    self.combo_explorer.set_slot_cooldown(slot, turns=2)
                     return RepairOutcome(
                         True,
-                        f"Ejected unobtainable legacy unique in {slot} -> replaced with current-league rare {fallback_base}",
-                        BuildStage.GEAR,
+                        f"Ejected {reason} in {slot} -> {alt['label']}",
+                        BuildStage.UNIQUE_GEAR,
                         ev,
                         hint,
                         ops,
+                        cheap_discovery=True,
                     )
 
-        # 2. Respect unique item cap & non-legacy policy!
+        # 2. Explore mechanic-enabling, obtainable, budget-fitting uniques (low resist weight!)
         if len(baseline_eval.uniques_equipped) < targets.max_unique_items:
             cand_ops: list[dict[str, Any]] = []
             for uc in blueprint.unique_candidates:
                 uname = str(uc.get("unique_name") or "")
-                if uname and uname.lower() not in self.tested_uniques:
-                    cand_ops.append(uc)
-
-            # Supplement with SQLite obtainable non-legacy unique advisor if blueprint list exhausted
-            if not cand_ops:
-                focus = "offense_synergy" if diagnosis.repair_tag == "dps_deficit" else "defense"
-                res = UniqueAdvisor(self.evaluator.db_path).find_candidates(
-                    focus=focus, only_obtainable=True, include_generated=False, limit=4
+                if not uname or uname.lower() in self.tested_uniques:
+                    continue
+                val = self.evaluator.valuator.valuate_unique_item(
+                    {"name": uname, "slot": str(uc.get("slot") or ""), "rarity": "UNIQUE"},
+                    stage=targets.stage_preset,
+                    league=targets.league,
                 )
-                for c in res.get("candidates") or []:
-                    if c["name"].lower() not in self.tested_uniques:
-                        cand_ops.append({"op": "equip_item", "unique_name": c["name"], "label": c["name"]})
+                if val.estimated_divines <= targets.max_unique_price_divines:
+                    cand_ops.append({**uc, "_est_div": val.estimated_divines})
+
+            if not cand_ops:
+                kws = [tok for tok in blueprint.archetype.replace("_", " ").split() if len(tok) > 3]
+                discovered = self.combo_explorer.discover_mechanic_uniques(
+                    archetype_keywords=kws,
+                    stage=targets.stage_preset,
+                    league=targets.league,
+                    max_unique_div=targets.max_unique_price_divines,
+                    limit=4,
+                )
+                for c in discovered:
+                    cand_ops.append(
+                        {"op": "equip_item", "unique_name": c["name"], "label": c["name"], "_est_div": c["estimated_divines"]}
+                    )
 
             for uc in cand_ops[:4]:
                 uname = str(uc.get("unique_name") or "")
+                est_div = float(uc.get("_est_div", 0.5))
                 self.tested_uniques.add(uname.lower())
-                op = dict(uc)
+                op = {k: v for k, v in uc.items() if not k.startswith("_")}
                 op["op"] = "equip_item"
                 op["allow_legacy"] = False
-                ok, ev = self._try_candidate_ops(session_id, [op], targets, baseline_eval, focus_diagnosis=diagnosis)
+                ok, ev = self._try_candidate_ops(
+                    session_id, [op], targets, baseline_eval, focus_diagnosis=diagnosis, bonus_discovery=(est_div <= targets.max_unique_price_divines * 0.5)
+                )
                 if ok:
+                    dps_pct = ((ev.full_dps - baseline_eval.full_dps) / max(baseline_eval.full_dps, 1.0)) * 100.0
+                    ehp_pct = ((ev.total_ehp - baseline_eval.total_ehp) / max(baseline_eval.total_ehp, 1.0)) * 100.0
+                    self.combo_explorer.record_discovery_to_qdrant(
+                        item_kind="unique_synergy",
+                        slot=str(op.get("slot") or "Unique"),
+                        base_category="unique",
+                        stage_preset=targets.stage_preset,
+                        archetype=blueprint.archetype,
+                        league=targets.league,
+                        affix_tags=[],
+                        mod_lines=[],
+                        unique_name=uname,
+                        estimated_divines=est_div,
+                        price_source="economy_valuator",
+                        delta_dps_pct=dps_pct,
+                        delta_ehp_pct=ehp_pct,
+                        notes=f"Mechanic unique synergy ({diagnosis.code})",
+                    )
                     return RepairOutcome(
                         True,
-                        f"Equipped obtainable non-legacy unique '{uname}' (uniques={len(ev.uniques_equipped)}/{targets.max_unique_items})",
-                        BuildStage.GEAR,
+                        f"Equipped mechanic unique '{uname}' (~{est_div:.2f} Div, uniques={len(ev.uniques_equipped)}/{targets.max_unique_items})",
+                        BuildStage.UNIQUE_GEAR,
                         ev,
                         hint,
                         [op],
+                        cheap_discovery=(est_div <= targets.max_unique_price_divines * 0.5),
                     )
 
-        return RepairOutcome(False, f"No further dynamic gear repair for {diagnosis.code}", BuildStage.GEAR, baseline_eval, hint)
+        return RepairOutcome(False, f"No improving UNIQUE_GEAR repair for {diagnosis.code}", BuildStage.UNIQUE_GEAR, baseline_eval, hint)
+
+    def _dynamic_rare_gear_repair(
+        self,
+        session_id: str,
+        blueprint: BuildBlueprint,
+        targets: BuildTargets,
+        baseline_eval: EvaluationResult,
+        diagnosis: DiagnosisItem,
+        hint: str,
+    ) -> RepairOutcome:
+        """Stage 4b RARE_GEAR repair: replace forbidden/over-budget rare combos & patch resist/mana/pool holes."""
+        is_caster = any(k in blueprint.archetype.lower() for k in ("spell", "witch", "sorceress", "lich", "stormweaver", "infernalist", "bloodmage", "chronomancer"))
+        sc = self.manager.get(session_id).scorecard
+        dfn = sc.get("defence") or {}
+        need_fire = float(dfn.get("fire_res", 75)) < targets.min_ele_res
+        need_cold = float(dfn.get("cold_res", 75)) < targets.min_ele_res
+        need_light = float(dfn.get("lightning_res", 75)) < targets.min_ele_res
+        need_chaos = (targets.require_chaos_res and float(dfn.get("chaos_res", 0)) < targets.min_chaos_res) or (
+            diagnosis.code in {"CHAOS_RES_LOW", "CHAOS_RES_OPTIONAL_LOW"}
+        )
+        need_mana = diagnosis.code == "MANA_UNSUSTAINABLE"
+
+        target_slots: list[str] = []
+        if diagnosis.code == "UNREALISTIC_AFFIX_COMBO":
+            target_slots = [str(s["slot"]) for s in (baseline_eval.economy_audit.get("forbidden_combo_slots") or []) if s.get("slot")]
+        elif diagnosis.code in {"ITEM_OVER_BUDGET", "BUILD_OVER_BUDGET"}:
+            per_slot = sorted(
+                [p for p in (baseline_eval.economy_audit.get("per_slot") or []) if p.get("rarity") != "UNIQUE"],
+                key=lambda x: -float(x.get("divines", 0.0)),
+            )
+            target_slots = [str(p["slot"]) for p in per_slot[:3] if p.get("slot")]
+        elif diagnosis.code in {"ELE_RES_UNCAP", "CHAOS_RES_LOW", "CHAOS_RES_OPTIONAL_LOW", "MANA_UNSUSTAINABLE"}:
+            unique_slots = {str(u.get("slot") or "").lower() for u in baseline_eval.uniques_equipped}
+            target_slots = [s for s in ("Ring 2", "Ring 1", "Belt", "Boots", "Helmet") if s.lower() not in unique_slots]
+        else:
+            unique_slots = {str(u.get("slot") or "").lower() for u in baseline_eval.uniques_equipped}
+            target_slots = [s for s in ("Weapon 1", "Body Armour", "Amulet") if s.lower() not in unique_slots]
+
+        for slot in target_slots[:3]:
+            if self.combo_explorer.is_slot_on_cooldown(slot) and diagnosis.code not in {"UNREALISTIC_AFFIX_COMBO", "ITEM_OVER_BUDGET"}:
+                continue
+            alts = self.combo_explorer.build_budget_rare_alternatives(
+                slot,
+                stage=targets.stage_preset,
+                is_caster=is_caster,
+                need_fire=need_fire,
+                need_cold=need_cold,
+                need_light=need_light,
+                need_chaos=need_chaos,
+                need_mana=need_mana,
+            )
+            for alt in alts[: targets.max_combo_candidates_per_pass]:
+                mods = list(alt["op"].get("mods") or [])
+                sig = self.combo_explorer._sig(slot, alt["label"], mods)
+                if sig in self.combo_explorer.tested_signatures:
+                    continue
+                self.combo_explorer.tested_signatures.add(sig)
+                ok, ev = self._try_candidate_ops(
+                    session_id,
+                    [alt["op"]],
+                    targets,
+                    baseline_eval,
+                    focus_diagnosis=diagnosis,
+                    allow_value_concession=True,
+                    bonus_discovery=True,
+                )
+                if ok:
+                    self.combo_explorer.set_slot_cooldown(slot, turns=2)
+                    dps_pct = ((ev.full_dps - baseline_eval.full_dps) / max(baseline_eval.full_dps, 1.0)) * 100.0
+                    ehp_pct = ((ev.total_ehp - baseline_eval.total_ehp) / max(baseline_eval.total_ehp, 1.0)) * 100.0
+                    self.combo_explorer.record_discovery_to_qdrant(
+                        item_kind="rare_combo",
+                        slot=slot,
+                        base_category=str(alt["op"].get("base_name") or slot),
+                        stage_preset=targets.stage_preset,
+                        archetype=blueprint.archetype,
+                        league=targets.league,
+                        affix_tags=[],
+                        mod_lines=mods,
+                        unique_name="",
+                        estimated_divines=ev.estimated_total_divines,
+                        price_source="analytical_weightval",
+                        delta_dps_pct=dps_pct,
+                        delta_ehp_pct=ehp_pct,
+                        notes=f"Budget rare combo: {alt['label']}",
+                    )
+                    return RepairOutcome(
+                        True,
+                        f"Rare combo '{alt['label']}' in {slot} (cost {baseline_eval.estimated_total_divines:.2f} -> {ev.estimated_total_divines:.2f} Div)",
+                        BuildStage.RARE_GEAR,
+                        ev,
+                        hint,
+                        [alt["op"]],
+                        cheap_discovery=(ev.estimated_total_divines < baseline_eval.estimated_total_divines),
+                    )
+
+        return RepairOutcome(False, f"No further dynamic RARE_GEAR repair for {diagnosis.code}", BuildStage.RARE_GEAR, baseline_eval, hint)
+
+    def run_mandatory_combo_price_pass(
+        self,
+        session_id: str,
+        blueprint: BuildBlueprint,
+        targets: BuildTargets,
+        baseline_eval: EvaluationResult,
+    ) -> tuple[ComboPassResult, EvaluationResult]:
+        """Guaranteed bounded combo+price discovery pass run on every synthesis iteration (anti-looped)."""
+        self.combo_explorer.tick_cooldowns()
+        cost_before = baseline_eval.estimated_total_divines
+        is_caster = any(k in blueprint.archetype.lower() for k in ("spell", "witch", "sorceress", "lich", "stormweaver", "infernalist"))
+        evaluated = 0
+
+        # Prioritize forbidden combo slots or highest-cost non-cooldown rare slot
+        forbidden = list(baseline_eval.economy_audit.get("forbidden_combo_slots") or [])
+        per_slot = list(baseline_eval.economy_audit.get("per_slot") or [])
+        candidate_slots: list[str] = [str(f["slot"]) for f in forbidden if f.get("slot")]
+        for row in sorted(per_slot, key=lambda r: -float(r.get("divines", 0.0))):
+            sl = str(row.get("slot") or "")
+            if sl and row.get("rarity") != "UNIQUE" and sl not in candidate_slots and not self.combo_explorer.is_slot_on_cooldown(sl):
+                candidate_slots.append(sl)
+
+        synthetic_diag = DiagnosisItem(
+            code="COMBO_PRICE_DISCOVERY",
+            severity=baseline_eval.diagnoses[0].severity if baseline_eval.diagnoses else DiagnosisItem.__annotations__,  # type: ignore[arg-type]
+            message="Mandatory combo & price efficiency pass",
+            current_value=cost_before,
+            target_value=targets.max_build_budget_divines,
+            deficit_ratio=0.2,
+            target_stage=BuildStage.RARE_GEAR,
+            repair_tag="rare_budget",
+        )
+        # Ensure clean DiagnosisSeverity enum value even when diagnoses is empty
+        from poe2_workbench.synthesis.models import DiagnosisSeverity
+
+        synthetic_diag.severity = DiagnosisSeverity.SOFT_TARGET
+
+        for slot in candidate_slots[:2]:
+            alts = self.combo_explorer.build_budget_rare_alternatives(
+                slot, stage=targets.stage_preset, is_caster=is_caster
+            )
+            for alt in alts[: max(1, min(3, targets.max_combo_candidates_per_pass))]:
+                mods = list(alt["op"].get("mods") or [])
+                sig = self.combo_explorer._sig(slot, alt["label"], mods)
+                if sig in self.combo_explorer.tested_signatures:
+                    continue
+                self.combo_explorer.tested_signatures.add(sig)
+                evaluated += 1
+                ok, new_ev = self._try_candidate_ops(
+                    session_id,
+                    [alt["op"]],
+                    targets,
+                    baseline_eval,
+                    focus_diagnosis=synthetic_diag,
+                    allow_value_concession=True,
+                    bonus_discovery=True,
+                )
+                if ok and (new_ev.estimated_total_divines < cost_before or new_ev.value_adjusted_score > baseline_eval.value_adjusted_score):
+                    self.combo_explorer.set_slot_cooldown(slot, turns=2)
+                    return (
+                        ComboPassResult(
+                            applied=True,
+                            kind="cheap_downgrade" if new_ev.estimated_total_divines < cost_before else "rare_budget_combo",
+                            slot=slot,
+                            description=f"Combo+Price pass: {alt['label']} ({cost_before:.2f} -> {new_ev.estimated_total_divines:.2f} Div)",
+                            cost_div_before=cost_before,
+                            cost_div_after=new_ev.estimated_total_divines,
+                            price_weight_after=new_ev.total_price_weight,
+                            cheap_discovery=(new_ev.estimated_total_divines < cost_before),
+                            ops_applied=[alt["op"]],
+                            candidates_evaluated=evaluated,
+                        ),
+                        new_ev,
+                    )
+
+        return (
+            ComboPassResult(
+                applied=False,
+                kind="noop",
+                slot=candidate_slots[0] if candidate_slots else "",
+                description=f"Combo+Price pass checked {evaluated} candidate(s); current setup optimal for budget ({cost_before:.2f} Div)",
+                cost_div_before=cost_before,
+                cost_div_after=cost_before,
+                price_weight_after=baseline_eval.total_price_weight,
+                candidates_evaluated=evaluated,
+            ),
+            baseline_eval,
+        )
 
     def _dynamic_buffs_repair(
         self,

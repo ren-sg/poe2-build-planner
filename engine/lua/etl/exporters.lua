@@ -487,6 +487,7 @@ function M.exportAffixes(outDir, auditor, counts)
 						affix_group = m.group,
 						level = m.level,
 						weight_keys = H.sanitize(m.weightKey, 2),
+						weight_vals = H.sanitize(m.weightVal, 2),
 						tags = tags,
 						mods = mods,
 					}

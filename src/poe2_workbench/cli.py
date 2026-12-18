@@ -157,12 +157,21 @@ def synthesize_cmd(
     target_dps: float | None = typer.Option(None, "--target-dps", help="Override target Full DPS (e.g. 5500000)."),
     min_ehp: float | None = typer.Option(None, "--min-ehp", help="Override minimum Total EHP."),
     max_uniques: int | None = typer.Option(None, "--max-uniques", help="Override max equipped unique items."),
+    budget_div: float | None = typer.Option(None, "--budget-div", help="Override total Divine budget cap (default: 10 budget / 25 comfort / 150 endgame)."),
+    require_chaos_res: bool | None = typer.Option(None, "--require-chaos-res/--optional-chaos-res", help="Enforce Chaos Res as a hard gate or keep optional."),
+    min_chaos_res: float | None = typer.Option(None, "--min-chaos-res", help="Override minimum Chaos Resistance %."),
     max_iterations: int = typer.Option(12, "--max-iter", help="Max FSM evaluation/backtrack iterations."),
+    max_backtracks: int = typer.Option(4, "--max-backtracks", help="Max backtracks per individual stage."),
+    stagnation_limit: int = typer.Option(3, "--stagnation-limit", help="Stop after N non-improving backtracks."),
+    combo_passes: int = typer.Option(1, "--combo-passes", min=1, max=5, help="Minimum combo+price discovery passes per iteration."),
+    max_concession: float | None = typer.Option(None, "--max-concession", help="Max Triad score dip allowed for major item cost savings."),
+    trade_mode: str | None = typer.Option(None, "--trade-mode", help="Rare live trade mode: off | cache_only | guarded_live (defaults to .env TRADE2_LIVE_MODE)."),
+    league: str | None = typer.Option(None, "--league", help="PoE2 economy league name or 'auto' (defaults to .env ECONOMY_LEAGUE)."),
     poeninja_url: str | None = typer.Option(None, "--poeninja-url", help="Optional poe.ninja PoB URL to calibrate against."),
     export: bool = typer.Option(False, "--export", help="Export final build XML + share code into builds/."),
     report_out: Path | None = typer.Option(None, "--report-out", "-o", help="Optional Markdown report path."),
 ) -> None:
-    """Run the backtracking BuildStateMachine to synthesize & tune a balanced PoE2 build."""
+    """Run the backtracking BuildStateMachine (UNIQUE_GEAR -> RARE_GEAR) with budget & combo/price discovery."""
     from poe2_workbench.engine.sessions import BuildSessionManager
     from poe2_workbench.engine.worker_pool import PoB2WorkerPool
     from poe2_workbench.search.collections import QdrantKnowledgeStore
@@ -170,7 +179,11 @@ def synthesize_cmd(
 
     cfg = get_settings()
     bp = ArchetypeCatalog.get(archetype)
-    overrides: dict[str, object] = {}
+    overrides: dict[str, object] = {
+        "combo_search_passes_per_iter": combo_passes,
+        "live_trade_mode": trade_mode or cfg.trade2_live_mode,
+        "league": league or cfg.economy_league,
+    }
     if min_dps is not None:
         overrides["min_full_dps"] = min_dps
     if target_dps is not None:
@@ -179,6 +192,14 @@ def synthesize_cmd(
         overrides["min_ehp"] = min_ehp
     if max_uniques is not None:
         overrides["max_unique_items"] = max_uniques
+    if budget_div is not None:
+        overrides["max_build_budget_divines"] = budget_div
+    if require_chaos_res is not None:
+        overrides["require_chaos_res"] = require_chaos_res
+    if min_chaos_res is not None:
+        overrides["min_chaos_res"] = min_chaos_res
+    if max_concession is not None:
+        overrides["max_triad_concession"] = max_concession
     targets = BuildTargets.for_stage(stage, **overrides)
 
     pool = PoB2WorkerPool(settings=cfg)
@@ -192,6 +213,8 @@ def synthesize_cmd(
                 db_path=cfg.sqlite_path,
                 knowledge_store=ks,
                 max_iterations=max_iterations,
+                max_backtracks_per_stage=max_backtracks,
+                stagnation_limit=stagnation_limit,
             )
             result = fsm.run(bp, targets=targets, export_build=export)
     finally:
@@ -202,6 +225,153 @@ def synthesize_cmd(
         report_out.parent.mkdir(parents=True, exist_ok=True)
         report_out.write_text(result.report_markdown, encoding="utf-8")
         console.print(f"[green]Report saved to {report_out}[/green]")
+
+
+@app.command("prices-sync")
+def prices_sync_cmd(
+    league: str | None = typer.Option(None, "--league", "-l", help="League name or 'auto' (defaults to .env ECONOMY_LEAGUE)."),
+    source: str = typer.Option("auto", "--source", "-s", help="Provider: auto | poeninja | poe2scout | baseline."),
+    calibrate_rares: bool = typer.Option(False, "--calibrate-rares", help="Also run guarded GGG Trade2 calibration on stale rare anchors from config/economy_anchors.yaml."),
+    all_anchors: bool = typer.Option(False, "--all-anchors", help="Safely pace across rate windows to calibrate ALL stale anchors (melee 1H/2H, caster, armour, jewellery, jewels)."),
+    refresh_stats: bool = typer.Option(False, "--refresh-stats", help="Force-refresh the 7-day Trade2 /data/stats cache immediately (e.g. after a PoE2 patch)."),
+    max_anchors: int = typer.Option(8, "--max-anchors", min=1, max=30, help="Max stale rare market anchors per quick batch (skips fresh <12h anchors automatically)."),
+) -> None:
+    """Bulk-sync PoE2 currency rates & unique item prices (with continuous price_weight) + optional rare anchor calibration."""
+    from poe2_workbench.economy import EconomyRepository, RareMarketCalibrator
+    from poe2_workbench.search.collections import QdrantKnowledgeStore
+
+    cfg = get_settings()
+    repo = EconomyRepository(cfg.sqlite_path, settings=cfg)
+    res = repo.sync_prices(source=source, league=league or cfg.economy_league)
+    table = Table(title=f"PoE2 Economy Sync ({res['league']} via {res['source']})")
+    table.add_column("Metric", style="bold")
+    table.add_column("Value")
+    table.add_row("Snapshot ID", str(res["snapshot_id"]))
+    table.add_row("Sources", f"uniques={res['source']}, currency={res.get('rates_source', res['source'])}")
+    table.add_row("Items synced", f"{res['items_synced']} (live: {res['live_items']}, baseline-filled: {res['baseline_filled']})")
+    if res.get("category_status"):
+        cat_str = ", ".join(f"{k}: {v}" for k, v in res["category_status"].items())
+        table.add_row("Categories", cat_str)
+    table.add_row("Divine rates", f"1 Div = {res['divine_to_exalt']:.1f} Ex | {res['divine_to_chaos']:.1f} Chaos")
+    table.add_row("Price weight anchor", f"{res['anchor_divines']:.1f} Divine = 100.0 weight")
+    console.print(table)
+
+    if calibrate_rares or refresh_stats or all_anchors:
+        ks = None
+        try:
+            ks = QdrantKnowledgeStore(cfg)
+        except Exception:
+            ks = None
+        try:
+            cal = RareMarketCalibrator(repo, settings=cfg, knowledge_store=ks)
+            cal_res = cal.calibrate_anchors(
+                league=res["league"],
+                max_anchors=max_anchors,
+                calibrate_all=all_anchors,
+                persist_to_qdrant=(ks is not None),
+                force_refresh_stats=refresh_stats,
+            )
+        finally:
+            if ks is not None:
+                ks.close()
+
+        t_cal = Table(title=f"Rare Market Anchor Calibration ({cal_res.get('league')}, ok={cal_res.get('calibrated', 0)})")
+        t_cal.add_column("Anchor", style="bold")
+        t_cal.add_column("Category")
+        t_cal.add_column("Status")
+        t_cal.add_column("Live Med (Div)", justify="right")
+        t_cal.add_column("Model (Div)", justify="right")
+        t_cal.add_column("Ratio", justify="right")
+        for a in cal_res.get("anchors") or []:
+            t_cal.add_row(
+                str(a.get("anchor")),
+                str(a.get("slot_category", "")),
+                str(a.get("status")),
+                f"{float(a['live_median_div']):.2f}" if "live_median_div" in a else "-",
+                f"{float(a['analytical_div']):.2f}" if "analytical_div" in a else "-",
+                f"{float(a['market_ratio']):.2f}x" if "market_ratio" in a else "-",
+            )
+        console.print(t_cal)
+        if cal_res.get("slot_market_multipliers"):
+            console.print(f"[bold]Calibrated Slot Multipliers:[/bold] {cal_res['slot_market_multipliers']}")
+        if cal_res.get("skipped_reason"):
+            console.print(f"[yellow]Skipped: {cal_res['skipped_reason']}[/yellow]")
+
+
+@app.command("prices-list")
+def prices_list_cmd(
+    league: str | None = typer.Option(None, "--league", "-l", help="Filter by league."),
+    slot: str | None = typer.Option(None, "--slot", help="Filter by item slot."),
+    tier: str = typer.Option("all", "--tier", "-t", help="Tier: all | budget | comfort_low | comfort | mid_endgame | high_endgame | chase_meta."),
+    max_div: float | None = typer.Option(None, "--max-div", help="Max Divine price filter."),
+    sort_by: str = typer.Option("divine_value", "--sort", help="Sort column: divine_value | price_weight | listing_count | trend_7d_pct | name."),
+    asc: bool = typer.Option(False, "--asc", help="Sort ascending (cheapest first)."),
+    limit: int = typer.Option(25, "--limit", "-n", min=1, max=100),
+) -> None:
+    """Display the updated, sortable PoE2 unique price list with continuous price_weight & 7d trend."""
+    from poe2_workbench.economy import EconomyRepository
+
+    cfg = get_settings()
+    repo = EconomyRepository(cfg.sqlite_path, settings=cfg)
+    rows = repo.list_unique_prices(
+        league=league, slot=slot, tier=tier, max_divines=max_div, sort_by=sort_by, descending=not asc, limit=limit
+    )
+    if not rows:
+        console.print("[yellow]No unique prices cached yet. Run `workbench prices-sync` first.[/yellow]")
+        return
+    table = Table(title=f"PoE2 Unique Prices (top {len(rows)}, sort={sort_by})")
+    table.add_column("Unique", style="bold")
+    table.add_column("Slot")
+    table.add_column("Divines", justify="right")
+    table.add_column("Weight", justify="right")
+    table.add_column("Chaos", justify="right")
+    table.add_column("Tier")
+    table.add_column("7d %", justify="right")
+    table.add_column("Src")
+    for r in rows:
+        eff = r["manual_override_div"] if r["manual_override_div"] is not None else r["divine_value"]
+        table.add_row(
+            str(r["name"]), str(r["slot"]), f"{float(eff):.3f}", f"{float(r['price_weight']):.3f}",
+            f"{float(r['chaos_value']):.1f}", str(r["price_tier"]), f"{float(r['trend_7d_pct']):+.1f}%", str(r["source"]),
+        )
+    console.print(table)
+
+
+@app.command("prices-weights")
+def prices_weights_cmd(
+    slot: str | None = typer.Option(None, "--slot", help="Filter by slot (e.g. 'Weapon 1', 'Amulet', 'Boots')."),
+    stage: str = typer.Option("comfort", "--stage", "-s", help="Stage context: budget | comfort | endgame."),
+) -> None:
+    """Show sorted editable rare affix demand weights & 2-3 affix combination rules."""
+    from poe2_workbench.economy import EconomyWeightsManager
+
+    cfg = get_settings()
+    wm = EconomyWeightsManager(cfg.sqlite_path, cfg.economy_weights_path)
+    console.print(
+        f"[bold]Config:[/bold] {cfg.economy_weights_path} | "
+        f"[bold]League Phase:[/bold] {wm.league_phase} ({wm.league_phase_multiplier:.2f}x) | "
+        f"[bold]Anchor:[/bold] {wm.anchor_divines:.0f} Div = 100.0"
+    )
+    t1 = Table(title=f"Sorted Rare Affix Weights (slot={slot or 'all'})")
+    t1.add_column("Affix Tag", style="bold")
+    t1.add_column("Weight", justify="right")
+    t1.add_column("Base Div", justify="right")
+    t1.add_column("Price Wt", justify="right")
+    t1.add_column("Slots")
+    for r in wm.get_sorted_affix_weights(slot=slot):
+        t1.add_row(r["tag"], f"{r['weight']:.1f}", f"{r['base_divines']:.2f}", f"{r['price_weight']:.3f}", ", ".join(r["slots"]))
+    console.print(t1)
+
+    t2 = Table(title=f"Sorted 2-3 Affix Combo Rules (stage={stage})")
+    t2.add_column("Combo", style="bold")
+    t2.add_column("Arity", justify="right")
+    t2.add_column("Mult", justify="right")
+    t2.add_column("Min Div", justify="right")
+    t2.add_column(f"Allowed in {stage}")
+    for c in wm.get_sorted_combo_rules(slot=slot, stage=stage):
+        allowed = "[green]YES[/green]" if c["allowed_in_stage"] else "[red]FORBIDDEN[/red]"
+        t2.add_row(c["label"], str(c["arity"]), f"{c['multiplier']:.1f}x", f"{c['min_divines']:.1f}", allowed)
+    console.print(t2)
 
 
 @app.command()

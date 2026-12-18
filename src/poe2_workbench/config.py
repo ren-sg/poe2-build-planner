@@ -21,7 +21,21 @@ class Settings(BaseSettings):
     qdrant_collection: str = Field(default="poe2_entities")
     qdrant_states_collection: str = Field(default="poe2_build_states")
     qdrant_repairs_collection: str = Field(default="poe2_repair_patterns")
+    qdrant_gear_combos_collection: str = Field(default="poe2_gear_combos")
     sqlite_path: Path = Field(default=Path("data/poe2_workbench.db"))
+
+    # Economy, pricing & Steam/Trade2 authentication (never logged)
+    economy_league: str = Field(default="auto")
+    economy_weights_path: Path = Field(default=Path("config/economy_weights.yaml"))
+    economy_anchors_path: Path = Field(default=Path("config/economy_anchors.yaml"))
+    economy_cache_ttl_hours: int = Field(default=12)
+    economy_price_weight_anchor_divines: float = Field(default=100.0)
+    trade2_live_mode: str = Field(default="cache_only")  # off | cache_only | guarded_live
+    trade2_max_live_queries_per_run: int = Field(default=3)
+    poe2_trade_poesessid: str | None = Field(default=None)
+    poe2_trade_oauth_token: str | None = Field(default=None)
+    poe2_trade_cf_clearance: str | None = Field(default=None)
+    poe2_trade_user_agent: str = Field(default="OAuth poe2-workbench/0.1 (contact: local-workbench)")
 
     embedding_base_url: str = Field(default="http://127.0.0.1:8088/v1")
     embedding_model: str = Field(default="intfloat/multilingual-e5-large")

@@ -31,23 +31,25 @@ from poe2_workbench.synthesis.repairs import StageRepairEngine
 
 
 class BuildStateMachine:
-    """Explicit backtracking State Machine for synthesizing balanced PoE2 builds.
+    """Explicit backtracking State Machine for synthesizing balanced, budget-realistic PoE2 builds.
 
     Lifecycle:
-      INIT -> CONCEPT -> SKILLS -> PASSIVE_TREE -> GEAR -> BUFFS_CONFIG -> EVALUATE
-      EVALUATE -> FINALIZE (when all hard gates & weighted targets pass)
-      EVALUATE -> BACKTRACK -> {SKILLS | PASSIVE_TREE | GEAR | BUFFS_CONFIG} -> EVALUATE
+      INIT -> CONCEPT -> SKILLS -> PASSIVE_TREE -> UNIQUE_GEAR -> RARE_GEAR -> BUFFS_CONFIG -> EVALUATE
+      EVALUATE -> FINALIZE (when all hard gates & weighted value-adjusted targets pass)
+      EVALUATE -> BACKTRACK -> {SKILLS | UNIQUE_GEAR | RARE_GEAR | PASSIVE_TREE | BUFFS_CONFIG} -> EVALUATE
 
-    Anti-loop protection:
-      - `max_iterations`: hard ceiling on total FSM evaluation loops
-      - `max_backtracks_per_stage`: prevents thrashing on one stage
-      - `stagnation_limit`: stops if consecutive backtracks fail to improve rank/score
-      - `best_snapshot`: always restores the globally highest-ranked build state on FINALIZE
+    Key invariants:
+      - Stage 4a `UNIQUE_GEAR` equips budget-compliant mechanic-enabling uniques FIRST (low resist weight).
+      - Stage 4b `RARE_GEAR` fills remaining slots & patches holes (resists, mana, attributes, optional chaos res).
+      - Every build iteration executes >= `targets.combo_search_passes_per_iter` bounded combo+price passes.
+      - Anti-loop protection: `max_iterations`, `max_backtracks_per_stage`, `stagnation_limit`,
+        `slot_cooldowns`, `tested_signatures`, `failed_pairs`, and monotonic `best_snapshot`.
     """
 
     BACKTRACK_STAGES = (
         BuildStage.SKILLS,
-        BuildStage.GEAR,
+        BuildStage.UNIQUE_GEAR,
+        BuildStage.RARE_GEAR,
         BuildStage.PASSIVE_TREE,
         BuildStage.BUFFS_CONFIG,
     )
@@ -67,7 +69,9 @@ class BuildStateMachine:
         self.db_path = db_path or manager.settings.sqlite_path
         self.tree_graph = tree_graph or PassiveTreeGraph(self.db_path)
         self.knowledge_store = knowledge_store
-        self.evaluator = WeightedBuildEvaluator(manager, db_path=self.db_path, tree_graph=self.tree_graph)
+        self.evaluator = WeightedBuildEvaluator(
+            manager, db_path=self.db_path, tree_graph=self.tree_graph, knowledge_store=knowledge_store
+        )
         self.max_iterations = max_iterations
         self.max_backtracks_per_stage = max_backtracks_per_stage
         self.stagnation_limit = stagnation_limit
@@ -134,13 +138,67 @@ class BuildStateMachine:
         transitions.append(TransitionRecord(0, BuildStage.SKILLS, BuildStage.PASSIVE_TREE, f"Allocated Steiner tree ({len(blueprint.tree_targets)} targets + ascendancy, {alloc_socket_count} jewel sockets)"))
         snapshots.append(StageSnapshot(0, BuildStage.PASSIVE_TREE, sess.xml, dict(sess.scorecard), note="Base passive tree"))
 
-        # --- Stage 4: GEAR ---
+        # --- Stage 4a: UNIQUE_GEAR (Mechanic-enabling, budget-fitting obtainable uniques FIRST!) ---
+        equipped_unique_slots: set[str] = set()
+        initial_unique_ops: list[dict[str, Any]] = []
+        unique_names_equipped: list[str] = []
+        if eff_targets.max_unique_items > 0:
+            # Prefer affordable blueprint mechanic uniques first; reserve budget headroom for rares
+            u_budget_pool = eff_targets.max_build_budget_divines * 0.55
+            spent_u = 0.0
+            for uc in blueprint.unique_candidates:
+                if len(initial_unique_ops) >= min(eff_targets.max_unique_items, 2):
+                    break
+                uname = str(uc.get("unique_name") or "")
+                uslot = str(uc.get("slot") or "")
+                if not uname:
+                    continue
+                val = self.evaluator.valuator.valuate_unique_item(
+                    {"name": uname, "slot": uslot, "rarity": "UNIQUE"},
+                    stage=eff_targets.stage_preset,
+                    league=eff_targets.league,
+                )
+                if val.estimated_divines <= eff_targets.max_unique_price_divines and (spent_u + val.estimated_divines) <= u_budget_pool:
+                    op = dict(uc)
+                    op["op"] = "equip_item"
+                    op["allow_legacy"] = False
+                    initial_unique_ops.append(op)
+                    unique_names_equipped.append(f"{uname} (~{val.estimated_divines:.2f} Div)")
+                    spent_u += val.estimated_divines
+                    repair_engine.tested_uniques.add(uname.lower())
+                    if uslot:
+                        equipped_unique_slots.add(uslot.lower())
+            if initial_unique_ops:
+                self.manager.patch(sid, initial_unique_ops, return_mode="delta")
+
+        transitions.append(
+            TransitionRecord(
+                0,
+                BuildStage.PASSIVE_TREE,
+                BuildStage.UNIQUE_GEAR,
+                f"Mechanic uniques first ({len(initial_unique_ops)}/{eff_targets.max_unique_items}): {', '.join(unique_names_equipped) or 'None within stage unique budget'}",
+            )
+        )
+        snapshots.append(StageSnapshot(0, BuildStage.UNIQUE_GEAR, sess.xml, dict(sess.scorecard), note="Mechanic-enabling uniques"))
+
+        # --- Stage 4b: RARE_GEAR (Patch holes on remaining slots + Jewels + Flasks/Charms) ---
         safe_jewels = list(blueprint.jewel_ops)[:alloc_socket_count] if alloc_socket_count > 0 else []
-        gear_and_jewel_ops = list(blueprint.gear_ops) + safe_jewels
+        rare_ops_filtered = [
+            op for op in blueprint.gear_ops
+            if str(op.get("slot") or "").lower() not in equipped_unique_slots
+        ]
+        gear_and_jewel_ops = rare_ops_filtered + safe_jewels
         if gear_and_jewel_ops:
             self.manager.patch(sid, gear_and_jewel_ops, return_mode="delta")
-        transitions.append(TransitionRecord(0, BuildStage.PASSIVE_TREE, BuildStage.GEAR, f"Equipped {len(blueprint.gear_ops)} items + {len(safe_jewels)} jewels"))
-        snapshots.append(StageSnapshot(0, BuildStage.GEAR, sess.xml, dict(sess.scorecard), note="Base gear & jewels"))
+        transitions.append(
+            TransitionRecord(
+                0,
+                BuildStage.UNIQUE_GEAR,
+                BuildStage.RARE_GEAR,
+                f"Patched {len(rare_ops_filtered)} rare/utility slots (+{len(safe_jewels)} jewels) around mechanic uniques",
+            )
+        )
+        snapshots.append(StageSnapshot(0, BuildStage.RARE_GEAR, sess.xml, dict(sess.scorecard), note="Hole-patching rare gear & jewels"))
 
         # --- Stage 5: BUFFS_CONFIG ---
         buff_ops = list(blueprint.buff_skill_ops)
@@ -148,22 +206,32 @@ class BuildStateMachine:
             buff_ops.append({"op": "set_config", "preset": blueprint.config_preset, "values": blueprint.config_values})
         if buff_ops:
             self.manager.patch(sid, buff_ops, return_mode="delta")
-        transitions.append(TransitionRecord(0, BuildStage.GEAR, BuildStage.BUFFS_CONFIG, "Configured Spirit buffs, debuff kit, and combat flags"))
+        transitions.append(TransitionRecord(0, BuildStage.RARE_GEAR, BuildStage.BUFFS_CONFIG, "Configured Spirit buffs, debuff kit, and combat flags"))
         snapshots.append(StageSnapshot(0, BuildStage.BUFFS_CONFIG, sess.xml, dict(sess.scorecard), note="Base buffs & config"))
 
-        # --- Stage 6..N: EVALUATE <-> BACKTRACK Loop ---
-        current_eval = self.evaluator.evaluate(sid, eff_targets)
-        best_snapshot = StageSnapshot(1, BuildStage.EVALUATE, sess.xml, dict(sess.scorecard), current_eval, note="Initial full evaluation")
+        # --- Stage 6..N: EVALUATE <-> BACKTRACK Loop (with Mandatory Combo+Price Pass per iteration) ---
+        current_eval = self.evaluator.evaluate(sid, eff_targets, cheap_combo_discoveries=repair_engine.combo_explorer.cheap_discoveries)
+        # Mandatory initial Combo+Price Pass (iteration 1)
+        combo_summary = ""
+        for _ in range(max(1, eff_targets.combo_search_passes_per_iter)):
+            cp_res, current_eval = repair_engine.run_mandatory_combo_price_pass(sid, blueprint, eff_targets, current_eval)
+            combo_summary = cp_res.description
+            if cp_res.applied:
+                break
+
+        best_snapshot = StageSnapshot(1, BuildStage.EVALUATE, sess.xml, dict(sess.scorecard), current_eval, note="Initial full evaluation + combo/price pass")
         snapshots.append(best_snapshot)
         transitions.append(
             TransitionRecord(
                 1,
                 BuildStage.BUFFS_CONFIG,
                 BuildStage.EVALUATE,
-                f"Initial eval: Triad={current_eval.triad_score}, DPS={current_eval.full_dps:,.0f}, EHP={current_eval.total_ehp:,.0f}, HardFails={current_eval.hard_fail_count}",
+                f"Initial eval: Triad={current_eval.triad_score} (ValAdj={current_eval.value_adjusted_score}), Cost={current_eval.estimated_total_divines:.2f}/{eff_targets.max_build_budget_divines:.0f} Div, DPS={current_eval.full_dps:,.0f}, EHP={current_eval.total_ehp:,.0f}, HardFails={current_eval.hard_fail_count}",
                 triad_after=current_eval.triad_score,
                 dps_after=current_eval.full_dps,
                 ehp_after=current_eval.total_ehp,
+                cost_div_after=current_eval.estimated_total_divines,
+                combo_pass_summary=combo_summary,
             )
         )
 
@@ -194,6 +262,7 @@ class BuildStateMachine:
             triad_before = current_eval.triad_score
             dps_before = current_eval.full_dps
             ehp_before = current_eval.total_ehp
+            cost_before = current_eval.estimated_total_divines
 
             transitions.append(
                 TransitionRecord(
@@ -204,6 +273,7 @@ class BuildStateMachine:
                     triad_before=triad_before,
                     dps_before=dps_before,
                     ehp_before=ehp_before,
+                    cost_div_before=cost_before,
                 )
             )
 
@@ -214,6 +284,20 @@ class BuildStateMachine:
                 failed_pairs.add((target_stage, diag.code))
 
             current_eval = outcome.new_evaluation
+
+            # Guarantee >= 1 combo & price search pass on EVERY synthesis iteration (bounded & anti-looped)
+            iter_combo_summary = ""
+            if target_stage not in {BuildStage.RARE_GEAR, BuildStage.UNIQUE_GEAR} or not outcome.applied:
+                for _ in range(max(1, eff_targets.combo_search_passes_per_iter)):
+                    cp_res, current_eval = repair_engine.run_mandatory_combo_price_pass(sid, blueprint, eff_targets, current_eval)
+                    iter_combo_summary = cp_res.description
+                    if cp_res.applied:
+                        outcome.applied = True
+                        outcome.description = f"{outcome.description} | {cp_res.description}"
+                        break
+            else:
+                iter_combo_summary = f"Stage {target_stage.value} executed combo/price search directly"
+
             transitions.append(
                 TransitionRecord(
                     iteration,
@@ -227,6 +311,9 @@ class BuildStateMachine:
                     dps_after=current_eval.full_dps,
                     ehp_before=ehp_before,
                     ehp_after=current_eval.total_ehp,
+                    cost_div_before=cost_before,
+                    cost_div_after=current_eval.estimated_total_divines,
+                    combo_pass_summary=iter_combo_summary,
                 )
             )
 
@@ -354,27 +441,31 @@ class BuildStateMachine:
         failed_pairs: set[tuple[BuildStage, str]],
     ) -> tuple[BuildStage, DiagnosisItem] | None:
         fallback_map: dict[str, list[BuildStage]] = {
-            "dps_deficit": [BuildStage.SKILLS, BuildStage.GEAR, BuildStage.PASSIVE_TREE, BuildStage.BUFFS_CONFIG],
-            "ehp_deficit": [BuildStage.GEAR, BuildStage.PASSIVE_TREE, BuildStage.BUFFS_CONFIG],
-            "phys_max_hit": [BuildStage.GEAR, BuildStage.PASSIVE_TREE, BuildStage.BUFFS_CONFIG],
-            "res_deficit": [BuildStage.GEAR, BuildStage.PASSIVE_TREE],
-            "mana_sustain": [BuildStage.GEAR, BuildStage.PASSIVE_TREE, BuildStage.SKILLS],
-            "attr_deficit": [BuildStage.PASSIVE_TREE, BuildStage.GEAR],
-            "spirit_deficit": [BuildStage.BUFFS_CONFIG, BuildStage.GEAR],
+            "dps_deficit": [BuildStage.SKILLS, BuildStage.UNIQUE_GEAR, BuildStage.RARE_GEAR, BuildStage.PASSIVE_TREE, BuildStage.BUFFS_CONFIG],
+            "ehp_deficit": [BuildStage.UNIQUE_GEAR, BuildStage.RARE_GEAR, BuildStage.PASSIVE_TREE, BuildStage.BUFFS_CONFIG],
+            "phys_max_hit": [BuildStage.UNIQUE_GEAR, BuildStage.RARE_GEAR, BuildStage.PASSIVE_TREE, BuildStage.BUFFS_CONFIG],
+            "res_deficit": [BuildStage.RARE_GEAR, BuildStage.PASSIVE_TREE],
+            "mana_sustain": [BuildStage.RARE_GEAR, BuildStage.PASSIVE_TREE, BuildStage.SKILLS],
+            "attr_deficit": [BuildStage.PASSIVE_TREE, BuildStage.RARE_GEAR],
+            "spirit_deficit": [BuildStage.BUFFS_CONFIG, BuildStage.RARE_GEAR, BuildStage.UNIQUE_GEAR],
             "skill_invalid": [BuildStage.SKILLS],
             "full_dps_honesty": [BuildStage.SKILLS],
             "tree_dead_ends": [BuildStage.PASSIVE_TREE],
             "tree_redundant_cycle": [BuildStage.PASSIVE_TREE],
             "unspent_points": [BuildStage.PASSIVE_TREE],
             "tree_efficiency": [BuildStage.PASSIVE_TREE],
-            "unique_policy": [BuildStage.GEAR],
-            "gear_realism": [BuildStage.GEAR],
+            "unique_policy": [BuildStage.UNIQUE_GEAR],
+            "unique_budget": [BuildStage.UNIQUE_GEAR, BuildStage.RARE_GEAR],
+            "affix_combo_realism": [BuildStage.RARE_GEAR, BuildStage.PASSIVE_TREE],
+            "rare_budget": [BuildStage.RARE_GEAR, BuildStage.UNIQUE_GEAR, BuildStage.PASSIVE_TREE],
+            "gear_realism": [BuildStage.RARE_GEAR, BuildStage.UNIQUE_GEAR],
             "button_economy": [BuildStage.BUFFS_CONFIG],
-            "life_regen": [BuildStage.BUFFS_CONFIG, BuildStage.GEAR, BuildStage.PASSIVE_TREE],
+            "life_regen": [BuildStage.BUFFS_CONFIG, BuildStage.RARE_GEAR, BuildStage.PASSIVE_TREE],
         }
         for diag in diagnoses:
-            candidates = [diag.target_stage] + [
-                s for s in fallback_map.get(diag.repair_tag, list(self.BACKTRACK_STAGES)) if s != diag.target_stage
+            primary = BuildStage.RARE_GEAR if diag.target_stage == BuildStage.GEAR else diag.target_stage
+            candidates = [primary] + [
+                s for s in fallback_map.get(diag.repair_tag, list(self.BACKTRACK_STAGES)) if s != primary
             ]
             for st in candidates:
                 if (st, diag.code) in failed_pairs:
@@ -550,7 +641,8 @@ class BuildStateMachine:
             f"- **Run ID:** `{run_id}` | **Status:** `{status}` | **Stage Preset:** `{targets.stage_preset}`",
             f"- **Class / Ascendancy:** `{bp.class_name}` / `{bp.ascendancy_name}` (Level {bp.level})",
             f"- **Iterations:** `{iterations}` | **Backtracks:** `{backtracks}`",
-            f"- **Triad Score:** **{ev.triad_score:.1f}** (DPS `{ev.dps_score:.1f}` × Defense `{ev.defense_score:.1f}` × Comfort `{ev.comfort_score:.1f}`)",
+            f"- **Triad Score:** **{ev.triad_score:.1f}** (DPS `{ev.dps_score:.1f}` × Defense `{ev.defense_score:.1f}` × Comfort `{ev.comfort_score:.1f}`) | **Value-Adjusted Score:** **{ev.value_adjusted_score or ev.triad_score:.1f}**",
+            f"- **Economy & Budget:** `{ev.estimated_total_divines:.2f} / {ev.budget_cap_divines:.1f} Div` (Price Weight `{ev.total_price_weight:.2f}` @ 100 Div = 100.0 | Economy Score `{ev.economy_score:.1f}` | Cheap Combo Reward `+{ev.cheap_combo_reward:.1f}`)",
             f"- **Offence:** Full DPS = `{ev.full_dps:,.0f}` (Floor `{targets.min_full_dps:,.0f}`, Target `{targets.target_full_dps:,.0f}`)",
             f"- **Defence:** EHP = `{ev.total_ehp:,.0f}` | Phys Max Hit = `{ev.phys_max_hit:,.0f}` | Ele Max Hit = `{ev.ele_max_hit:,.0f}` | Chaos Max Hit = `{ev.chaos_max_hit:,.0f}`",
             f"- **Uniques ({len(ev.uniques_equipped)}/{targets.max_unique_items}):** {', '.join(str(u.get('name')) for u in ev.uniques_equipped) or 'None'} | Legacy unobtainable: `{len(ev.legacy_uniques)}`",
@@ -574,10 +666,19 @@ class BuildStateMachine:
                 f"- Reference Phys Max Hit: `{benchmark_cmp['ref_phys_max_hit']:,.0f}` (Ratio: `{benchmark_cmp['phys_mh_ratio_vs_ref']}x`)",
             ])
 
-        lines.extend(["", "## State Machine Transition Log", "", "| Iter | Transition | Reason / Repair | Triad | Full DPS | EHP |", "|---:|---|---|---:|---:|---:|"])
+        per_slot = (ev.economy_audit or {}).get("per_slot") or []
+        if per_slot:
+            lines.extend(["", "## Economy & Slot Price Breakdown", "", "| Slot | Item | Rarity | Est. Divines | Price Weight | Source | Flag |", "|---|---|---|---:|---:|---|---|"])
+            for p in per_slot:
+                flag = ", ".join(p.get("forbidden_combos") or []) or ("OVER_BUDGET" if p.get("over_budget") else "OK")
+                lines.append(
+                    f"| {p.get('slot')} | {p.get('name')} | {p.get('rarity')} | {float(p.get('divines', 0)):.2f} | {float(p.get('price_weight', 0)):.3f} | {p.get('source')} | {flag} |"
+                )
+
+        lines.extend(["", "## State Machine Transition Log", "", "| Iter | Transition | Reason / Repair | Triad | Cost (Div) | Full DPS | EHP |", "|---:|---|---|---:|---:|---:|---:|"])
         for t in transitions:
             txt = (t.repair_applied or t.reason).replace("|", "\\|")
-            lines.append(f"| {t.iteration} | `{t.from_stage.value} → {t.to_stage.value}` | {txt} | {t.triad_after:.1f} | {t.dps_after:,.0f} | {t.ehp_after:,.0f} |")
+            lines.append(f"| {t.iteration} | `{t.from_stage.value} → {t.to_stage.value}` | {txt} | {t.triad_after:.1f} | {t.cost_div_after:.2f} | {t.dps_after:,.0f} | {t.ehp_after:,.0f} |")
 
         if ev.diagnoses:
             lines.extend(["", "## Remaining Open Diagnoses"])

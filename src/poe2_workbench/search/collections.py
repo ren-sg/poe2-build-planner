@@ -1,8 +1,9 @@
-"""Dedicated Qdrant collections for Build State Machine checkpoints and backtracking repair patterns.
+"""Dedicated Qdrant collections for Build State Machine checkpoints, repair patterns, and gear/price combos.
 
 Collections managed:
 - `poe2_build_states`: Semantic index of verified FSM stage checkpoints & completed builds for instant recall/branching.
 - `poe2_repair_patterns`: Semantic index of verified repair strategies & poe.ninja calibration heuristics for fast backtracking.
+- `poe2_gear_combos`: Semantic index of priced rare affix combinations & cheap high-ROI unique/rare slot setups.
 """
 
 from __future__ import annotations
@@ -80,6 +81,43 @@ class RepairPatternRecord:
             f"Action: {self.action_summary}\n"
             f"Tags: {', '.join(self.tags)}\n"
             f"Observed Gain: DPS {self.delta_dps_pct:+.1f}%, EHP {self.delta_ehp_pct:+.1f}%, Triad {self.delta_triad:+.1f}"
+        )
+
+
+@dataclass
+class GearComboRecord:
+    """Semantic record of a priced rare affix combo or cheap high-ROI unique/rare slot synergy."""
+
+    combo_id: str
+    item_kind: str  # rare_combo | unique_synergy
+    slot: str
+    base_category: str = ""
+    stage_preset: str = "comfort"
+    archetype: str = "general"
+    league: str = "Standard"
+    affix_tags: list[str] = field(default_factory=list)
+    mod_lines: list[str] = field(default_factory=list)
+    unique_name: str = ""
+    estimated_divines: float = 0.0
+    price_weight: float = 0.0
+    price_source: str = "analytical"
+    delta_dps_pct: float = 0.0
+    delta_ehp_pct: float = 0.0
+    value_per_divine: float = 0.0
+    usage_count: int = 0
+    pob2_commit: str = ""
+    notes: str = ""
+
+    def to_embedding_text(self) -> str:
+        header = f"[GearCombo | {self.item_kind} | {self.slot} | {self.stage_preset}] {self.unique_name or self.base_category}"
+        return (
+            f"{header}\n"
+            f"Archetype: {self.archetype} | League: {self.league}\n"
+            f"AffixTags: {', '.join(self.affix_tags) or 'None'}\n"
+            f"Mods: {' ; '.join(self.mod_lines[:6]) or 'None'}\n"
+            f"Cost: {self.estimated_divines:.3f} Div (weight={self.price_weight:.3f}, src={self.price_source})\n"
+            f"Impact: DPS {self.delta_dps_pct:+.1f}%, EHP {self.delta_ehp_pct:+.1f}%, Value/Div={self.value_per_divine:.2f}\n"
+            f"Notes: {self.notes}"
         )
 
 
@@ -278,6 +316,28 @@ class QdrantKnowledgeStore:
             status[repairs_col] = "created"
         else:
             status[repairs_col] = "exists"
+
+        combos_col = self.settings.qdrant_gear_combos_collection
+        if combos_col not in existing and hasattr(client, "create_collection"):
+            client.create_collection(
+                collection_name=combos_col,
+                vectors_config=qm.VectorParams(size=dim, distance=qm.Distance.COSINE, on_disk=False),
+                hnsw_config=qm.HnswConfigDiff(m=16, ef_construct=128, on_disk=False),
+            )
+            for fname, fschema in (
+                ("item_kind", qm.PayloadSchemaType.KEYWORD),
+                ("slot", qm.PayloadSchemaType.KEYWORD),
+                ("stage_preset", qm.PayloadSchemaType.KEYWORD),
+                ("archetype", qm.PayloadSchemaType.KEYWORD),
+                ("league", qm.PayloadSchemaType.KEYWORD),
+                ("estimated_divines", qm.PayloadSchemaType.FLOAT),
+                ("price_weight", qm.PayloadSchemaType.FLOAT),
+                ("value_per_divine", qm.PayloadSchemaType.FLOAT),
+            ):
+                client.create_payload_index(collection_name=combos_col, field_name=fname, field_schema=fschema)
+            status[combos_col] = "created"
+        else:
+            status[combos_col] = "exists"
 
         return status
 
@@ -481,6 +541,106 @@ class QdrantKnowledgeStore:
             with_payload=True,
         )
         return [{**(pt.payload or {}), "similarity": round(float(pt.score), 4)} for pt in resp.points]
+
+    def upsert_gear_combo(self, record: GearComboRecord) -> str:
+        """Persist or refresh a priced rare affix combo / cheap unique synergy in `poe2_gear_combos`."""
+        vec = self._get_emb().embed_passages([record.to_embedding_text()])[0]
+        self.ensure_collections(vector_dim=len(vec))
+        pid = self._point_uuid(f"combo:{record.combo_id}")
+        usage_count = record.usage_count
+        try:
+            existing = self._get_qdrant().retrieve(
+                collection_name=self.settings.qdrant_gear_combos_collection,
+                ids=[pid],
+                with_payload=True,
+            )
+            if existing and existing[0].payload:
+                usage_count = max(usage_count, int(existing[0].payload.get("usage_count", 0)) + 1)
+        except Exception:
+            pass
+        payload = {
+            "combo_id": record.combo_id,
+            "item_kind": record.item_kind,
+            "slot": record.slot,
+            "base_category": record.base_category,
+            "stage_preset": record.stage_preset,
+            "archetype": record.archetype,
+            "league": record.league,
+            "affix_tags": record.affix_tags,
+            "mod_lines": record.mod_lines[:8],
+            "unique_name": record.unique_name,
+            "estimated_divines": round(float(record.estimated_divines), 4),
+            "price_weight": round(float(record.price_weight), 4),
+            "price_source": record.price_source,
+            "delta_dps_pct": round(float(record.delta_dps_pct), 2),
+            "delta_ehp_pct": round(float(record.delta_ehp_pct), 2),
+            "value_per_divine": round(float(record.value_per_divine), 3),
+            "usage_count": usage_count,
+            "pob2_commit": record.pob2_commit,
+            "notes": record.notes,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self._get_qdrant().upsert(
+            collection_name=self.settings.qdrant_gear_combos_collection,
+            points=[qm.PointStruct(id=pid, vector=vec, payload=payload)],
+            wait=True,
+        )
+        return pid
+
+    def query_similar_gear_combos(
+        self,
+        query: str,
+        *,
+        slot: str | None = None,
+        item_kind: str | None = None,
+        max_divines: float | None = None,
+        league: str | None = None,
+        current_commit: str | None = None,
+        diversify: bool = True,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Retrieve semantically similar priced item combinations or cheap high-ROI slot setups."""
+        vec = self._get_emb().embed_query(query)
+        must: list[qm.Condition] = []
+        if slot:
+            must.append(qm.FieldCondition(key="slot", match=qm.MatchValue(value=slot)))
+        if item_kind:
+            must.append(qm.FieldCondition(key="item_kind", match=qm.MatchValue(value=item_kind)))
+        if max_divines is not None:
+            must.append(qm.FieldCondition(key="estimated_divines", range=qm.Range(lte=float(max_divines))))
+        qfilter = qm.Filter(must=must) if must else None
+        fetch_k = max(limit * 3, 12) if diversify else limit
+        resp = self._get_qdrant().query_points(
+            collection_name=self.settings.qdrant_gear_combos_collection,
+            query=vec,
+            query_filter=qfilter,
+            limit=fetch_k,
+            with_payload=True,
+        )
+        ranked: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for pt in resp.points:
+            pl = dict(pt.payload or {})
+            cid = str(pl.get("combo_id") or "")
+            if cid in seen_ids:
+                continue
+            seen_ids.add(cid)
+            raw_sim = float(pt.score)
+            usage = int(pl.get("usage_count", 0) or 0)
+            pat_commit = str(pl.get("pob2_commit") or "")
+            pat_league = str(pl.get("league") or "")
+            is_stale = bool(
+                (current_commit and pat_commit and pat_commit != current_commit)
+                or (league and league != "auto" and pat_league and pat_league.lower() != league.lower())
+            )
+            novelty_mult = (1.0 / (1.0 + 0.15 * usage)) if diversify else 1.0
+            freshness_mult = 0.82 if is_stale else 1.0
+            pl["similarity"] = round(raw_sim, 4)
+            pl["adjusted_score"] = round(raw_sim * novelty_mult * freshness_mult, 4)
+            pl["is_stale"] = is_stale
+            ranked.append(pl)
+        ranked.sort(key=lambda r: float(r["adjusted_score"]), reverse=True)
+        return ranked[:limit]
 
     def collection_stats(self) -> dict[str, Any]:
         client = self._get_qdrant()

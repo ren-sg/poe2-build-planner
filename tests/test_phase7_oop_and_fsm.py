@@ -163,6 +163,7 @@ class _MockManager:
             tag = op.get("mock_effect")
             if tag == "fix_res_and_ehp":
                 s.scorecard["defence"]["fire_res"] = 75
+                s.scorecard["defence"]["chaos_res"] = 55
                 s.scorecard["defence"]["total_ehp"] = 48_000.0
                 s.scorecard["defence"]["phys_max_hit"] = 13_500.0
                 s.scorecard["defence"]["fire_max_hit"] = 45_000.0
@@ -280,6 +281,7 @@ class _FakeQdrantClient:
             collections=[
                 SimpleNamespace(name="poe2_build_states"),
                 SimpleNamespace(name="poe2_repair_patterns"),
+                SimpleNamespace(name="poe2_gear_combos"),
             ]
         )
 

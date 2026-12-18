@@ -93,6 +93,8 @@ class UniqueAdvisor:
         only_obtainable: bool = True,
         league: str | None = None,
         max_level_req: int | None = None,
+        max_divines: float | None = None,
+        mechanic_first: bool = True,
         exclude_names: set[str] | None = None,
         limit: int = 12,
     ) -> dict[str, Any]:
@@ -129,6 +131,25 @@ class UniqueAdvisor:
             sql += " AND support_status != 'UNSUPPORTED_EXPLICIT'"
 
         rows = con.execute(sql, params).fetchall()
+        # Load cached unique prices (if table exists in SQLite v4) for price-aware ranking
+        price_by_name: dict[str, dict[str, Any]] = {}
+        try:
+            tbl_ok = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='unique_prices_current'"
+            ).fetchone()
+            if tbl_ok:
+                p_rows = con.execute(
+                    "SELECT name, COALESCE(manual_override_div, divine_value) AS div_v, price_weight, price_tier, source FROM unique_prices_current"
+                ).fetchall()
+                for pr in p_rows:
+                    price_by_name[str(pr[0]).lower()] = {
+                        "divine_value": float(pr[1] or 0.0),
+                        "price_weight": float(pr[2] or 0.0),
+                        "price_tier": str(pr[3] or "budget"),
+                        "price_source": str(pr[4] or "baseline"),
+                    }
+        except sqlite3.Error:
+            pass
         con.close()
 
         focus_key = focus.strip().lower()
@@ -177,10 +198,23 @@ class UniqueAdvisor:
 
             roles = self.classify_roles(text_low)
             tier_hint = self.infer_tier_hint(name, lvl_req, roles)
+            p_info = price_by_name.get(name.lower())
+            est_div = p_info["divine_value"] if p_info else (25.0 if tier_hint == "endgame_chase" else 0.5)
+            p_weight = p_info["price_weight"] if p_info else round(est_div, 4)
+            if max_divines is not None and est_div > max_divines:
+                continue
+
+            if mechanic_first:
+                # Prioritize mechanic-enabling synergies & non-standard defense/DPS over basic resistance sticks
+                if any(k in text_low for k in ("converted", "as extra", "taken as", "ignores", "lucky", "trigger", "shatter", "explode", "spirit", "charge")):
+                    score += 2.2
+                elif "resistance" in text_low and not any(r in roles for r in ("offense", "spirit")):
+                    score *= 0.82
+
             if focus_key == "budget_enabler":
-                if tier_hint == "budget_utility":
+                if tier_hint == "budget_utility" or est_div <= 1.0:
                     score += 2.0
-                elif tier_hint == "endgame_chase":
+                elif tier_hint == "endgame_chase" or est_div > 10.0:
                     score -= 3.5
 
             if score <= 0:
@@ -199,6 +233,10 @@ class UniqueAdvisor:
                     "tier_hint": tier_hint,
                     "roles": roles,
                     "score": round(score, 2),
+                    "divine_value": round(est_div, 4),
+                    "price_weight": round(p_weight, 4),
+                    "price_tier": p_info["price_tier"] if p_info else tier_hint,
+                    "price_source": p_info["price_source"] if p_info else "tier_hint",
                     "matched_signals": matched_signals[:6],
                     "support_status": str(r["support_status"]),
                     "red_mod_count": int(r["unsupported_mod_count"] or 0),

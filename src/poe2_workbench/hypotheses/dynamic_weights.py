@@ -392,6 +392,110 @@ class DynamicBuildWeightProfile:
             penalty += 0.65 * (pts - self.overpriced_branch_threshold)
         return round((gross - penalty) / pts, 3)
 
+    def rank_strong_node_combos(
+        self,
+        tree_graph: Any,
+        allocated_ids: list[int] | set[int] | None = None,
+        *,
+        gear_pressure: list[str] | None = None,
+        max_cluster_hops: int = 5,
+        limit: int = 12,
+    ) -> dict[str, Any]:
+        """Sort strong passive notables AND 2-3 notable synergy clusters, with optional gear-compensation boost.
+
+        When an expensive item is downgraded to fit budget, pass `gear_pressure` (e.g. ['crit', 'res', 'mana', 'spell'])
+        to boost compensating passive tree node clusters so the tree absorbs the stat loss cheaply.
+        """
+        import networkx as nx
+
+        alloc = {int(n) for n in (allocated_ids or [])}
+        pressure = {p.strip().lower() for p in (gear_pressure or []) if p.strip()}
+        boost_map = {
+            "crit": ("critical hit chance", "critical damage bonus", "critical spell damage bonus"),
+            "res": ("elemental resistances", "chaos resistance", "fire resistance", "cold resistance", "lightning resistance"),
+            "mana": ("mana regeneration", "mana cost", "cost efficiency", "maximum mana"),
+            "spell": ("spell damage", "cast speed", "extra "),
+            "attack": ("attack damage", "attack speed", "physical damage"),
+            "defense": ("maximum energy shield", "maximum life", "armour", "evasion", "deflect", "block chance"),
+        }
+        boosted_kws: set[str] = set()
+        for p in pressure:
+            boosted_kws.update(boost_map.get(p, (p,)))
+
+        notables: list[dict[str, Any]] = []
+        for nid, nd in tree_graph.nodes_by_id.items():
+            if nd.get("node_type") not in {"notable", "keystone"} or nd.get("ascendancy_name"):
+                continue
+            mods = list(nd.get("mods") or [])
+            base_score = self.prefilter_score_node(mods, node_type=nd["node_type"], name=str(nd.get("name") or ""))
+            if base_score <= 0.5:
+                continue
+            text_low = " ".join(mods).lower()
+            comp_bonus = sum(1.8 for kw in boosted_kws if kw in text_low)
+            total_w = round(base_score + comp_bonus, 3)
+            notables.append(
+                {
+                    "node_id": int(nid),
+                    "name": str(nd.get("name") or nid),
+                    "node_type": str(nd["node_type"]),
+                    "allocated": int(nid) in alloc,
+                    "weight": total_w,
+                    "base_weight": round(base_score, 3),
+                    "gear_compensation_bonus": round(comp_bonus, 3),
+                    "mods": mods[:4],
+                }
+            )
+
+        notables.sort(key=lambda r: (-r["weight"], r["name"]))
+        top_pool = notables[: max(limit * 3, 30)]
+
+        # Build sorted 2-node and 3-node nearby synergy combinations (within max_cluster_hops in graph)
+        combos: list[dict[str, Any]] = []
+        seen_pairs: set[tuple[int, int]] = set()
+        for i, a in enumerate(top_pool[:24]):
+            aid = a["node_id"]
+            if aid not in tree_graph.graph:
+                continue
+            try:
+                lengths = nx.single_source_shortest_path_length(tree_graph.graph, aid, cutoff=max_cluster_hops)
+            except Exception:
+                continue
+            neighbors_ranked = [
+                (b, int(lengths[b["node_id"]]))
+                for b in top_pool[i + 1 :]
+                if b["node_id"] in lengths and lengths[b["node_id"]] > 0
+            ]
+            for b, dist_ab in neighbors_ranked[:4]:
+                pair_key = (min(aid, b["node_id"]), max(aid, b["node_id"]))
+                if pair_key in seen_pairs:
+                    continue
+                seen_pairs.add(pair_key)
+                combined_w = a["weight"] + b["weight"]
+                roi = round(combined_w / max(dist_ab + 1, 1), 3)
+                combos.append(
+                    {
+                        "nodes": [a["name"], b["name"]],
+                        "node_ids": [aid, b["node_id"]],
+                        "arity": 2,
+                        "graph_hops": dist_ab,
+                        "combined_weight": round(combined_w, 3),
+                        "weight_per_hop": roi,
+                        "compensates_gear": bool(a["gear_compensation_bonus"] > 0 or b["gear_compensation_bonus"] > 0),
+                    }
+                )
+        combos.sort(key=lambda c: (-c["weight_per_hop"], -c["combined_weight"], c["graph_hops"]))
+
+        return {
+            "archetype_signature": self.archetype_signature,
+            "gear_pressure": sorted(pressure),
+            "sorted_stat_weights": [
+                {"stat": k, "weight": round(v, 3)}
+                for k, v in sorted(self.stat_weights.items(), key=lambda kv: (-kv[1], kv[0]))
+            ],
+            "top_strong_nodes": notables[:limit],
+            "top_node_combos": combos[:limit],
+        }
+
     def to_summary_dict(self) -> dict[str, Any]:
         return {
             "archetype_signature": self.archetype_signature,

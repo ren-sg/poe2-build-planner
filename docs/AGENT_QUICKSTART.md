@@ -2,7 +2,7 @@
 
 Этот документ предназначен для **быстрого запуска AI-агента в новом чате** (Antigravity / MCP). Прочитав его, агент за 1 минуту понимает, как проверить среду, как опросить пользователя или разобрать готовое ТЗ, какие параметры передать в **State Machine (`BuildStateMachine`)**, как делать откаты на стадии и какой итоговый результат выдать.
 
-> Связанные документы: [README.md](../README.md) · [AGENTS.md](../AGENTS.md) · [BUILD_PIPELINE.md](./BUILD_PIPELINE.md) · [poe2-build-synthesis SKILL](../.agents/skills/poe2-build-synthesis/SKILL.md)
+> Связанные документы: [README.md](../README.md) · [AGENTS.md](../AGENTS.md) · [BUILD_PIPELINE.md](./BUILD_PIPELINE.md) · [poe2-build-synthesis SKILL](../.agents/skills/poe2-build-synthesis/SKILL.md) · [poe2-price-sync SKILL](../.agents/skills/poe2-price-sync/SKILL.md)
 
 ---
 
@@ -12,7 +12,7 @@
 
 1. `workbench_status()` (`poe2-mechanics`) — проверить актуальный коммит PoB2, кол-во сущностей, `unobtainable_uniques_count` и свободную RAM WSL2.
 2. `research_ledger(action="get_comfort_profile")` + `hypothesis_lab(action="list_modules")` — загрузить сохранённые веса триады, предпочтения комфорта и активные модули (`weapon_swap_combos` выключен по умолчанию!).
-3. `research_ledger(action="list", limit=10)` — проверить уже верифицированные механики и `poeninja_insight` **как бейзлайн для сравнения, а НЕ шаблон для слепого копирования** (см. § 2.1).
+3. `research_ledger(action="list", limit=10)` + `hypothesis_lab(action="economy_prices", limit=5)` — проверить верифицированные механики, актуальность цен уников (`poe2scout` + `poe.ninja`) и калибровку рыночных множителей для рарок (`rare_slot_market_multipliers`). *(Если пользователь просит «обнови цены» — сразу следуй `.agents/skills/poe2-price-sync/SKILL.md`.)*
 
 *(Если Qdrant или сервисы не запущены — попросить пользователя выполнить `.\scripts\start_llama_embeddings.ps1` на Windows и `make up && uv run workbench doctor` в WSL2.)*
 
@@ -63,9 +63,14 @@
 | `min_ehp` / `target_ehp` | `15k` / `25k` | `20k` / `38k` | **`25k` / `50k`** | `HARD_FAIL` / шкала |
 | `min_phys_max_hit` / `target` | `5.5k` / `8k` | `7k` / `11k` | **`8k` / `14k`** | `HARD_FAIL` / шкала |
 | `min_ele_max_hit` / `target` | `16k` / `24k` | `20k` / `35k` | **`25k` / `45k`** | `HARD_FAIL` / шкала |
-| `min_chaos_res` | `0%` | `10%` | **`20%`** | `HARD_FAIL` |
+| `require_chaos_res` / `min_chaos_res` | `False` (`0%`) | `False` (опц. `0–15%`) | **`True` (`>= 50%`)** | Настраивается (`HARD`/`SOFT`) |
 | `min_ele_res` | `75%` | `75%` | **`75%`** | `HARD_FAIL` |
+| `max_build_budget_divines` | **`10 Div`** | **`25 Div`** | **`150 Div`** | `HARD_FAIL` (редактируется в `economy_weights.yaml`) |
+| `max_single_item_divines` / `unique` | `2.5` / `2.5 Div` | `6.0` / `6.0 Div` | **`40` / `45 Div`** | `HARD_FAIL` (`ITEM_OVER_BUDGET` / `UNIQUE_OVER_BUDGET`) |
+| Запрещённые 2–3 аффикс джекпоты | `0` (2-mod и 3-mod) | `0` тройных (`+5+170%+50%`) | `0` mirror-tier | `HARD_FAIL` (`UNREALISTIC_AFFIX_COMBO`) |
 | `max_unique_items` | `2` | `3` | **`3`** | `HARD_FAIL` |
+| `combo_search_passes_per_iter` | `1` (`>= 1`) | `1` (`>= 1`) | **`1` (`>= 1`)** | Обязательный проход поиска комбо и цены на каждой итерации |
+| `max_triad_concession` | `2.5` | `2.5` | **`2.5`** | Допустимая уступка Triad ради удешевления гира |
 | `require_obtainable_uniques` | `True` | `True` | **`True`** | `HARD_FAIL` (без легаси) |
 | `max_active_buttons` | `4` | `4` | **`4`** | `HARD_FAIL` (без пасс. Spirit) |
 | `min_triad_score` | `70.0` | `74.0` | **`78.0`** | `SOFT_TARGET` |
@@ -77,9 +82,16 @@
 | Параметр `BuildStateMachine` | По умолчанию | Назначение |
 |---|---:|---|
 | `max_iterations` | `12` | Верхний предел циклов `EVALUATE → BACKTRACK` |
-| `max_backtracks_per_stage` | `4` | Максимум возвратов на одну стадию (`SKILLS`/`GEAR`/`PASSIVE_TREE`/`BUFFS_CONFIG`) |
+| `max_backtracks_per_stage` | `4` | Максимум возвратов на одну стадию (`SKILLS`/`UNIQUE_GEAR`/`RARE_GEAR`/`PASSIVE_TREE`/`BUFFS_CONFIG`) |
 | `stagnation_limit` | `3` | Остановка, если 3 возврата подряд не улучшили ранг / не применились |
-| `failed_pairs` | авто | Запрет повторного вызова `(stage, diagnosis_code)`, вернувшего `No-op` |
+| `failed_pairs` / `slot_cooldowns` | авто | Запрет повтора `(stage, diagnosis_code)` после `No-op` и анти-пинг-понг слота после удешевления |
+
+### Быстрая справка по ценам и экономике для агента
+- **Обновить цены уников + валюты (~10 сек):** `.venv/bin/workbench prices-sync` (или `hypothesis_lab(action="economy_prices", query="sync")`).
+- **Обновить + откалибровать 6 рыночных якорей рарок через GGG Trade2 API (раз в 1–3 дня):** `.venv/bin/workbench prices-sync --calibrate-rares` (или `hypothesis_lab(action="economy_prices", query="sync_all")`).
+- **Проверить веса аффиксов, 2–3 комбо и сильные ноды:** `hypothesis_lab(action="economy_weights", stage="comfort")` и `hypothesis_lab(action="rank_node_combos", goals=["res", "mana"])`.
+- **Редактируемый конфиг весов, фазы лиги и якоря `100 Div = 100.0`:** [config/economy_weights.yaml](../config/economy_weights.yaml).
+- **Креды Steam для Trade2 (`POE2_TRADE_POESESSID`):** хранятся в `.env` (см. `.env.example` и `.agents/skills/poe2-price-sync/SKILL.md`), **никогда не выводятся в чат**.
 
 ---
 

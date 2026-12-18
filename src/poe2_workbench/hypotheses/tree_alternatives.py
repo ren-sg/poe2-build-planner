@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from poe2_workbench.graphs.tree_graph import PassiveTreeGraph
+from poe2_workbench.hypotheses.dynamic_weights import DynamicBuildWeightProfile
 
 GOAL_PATTERNS: dict[str, list[tuple[str, float]]] = {
     "stun_ailment": [
@@ -90,7 +91,21 @@ class PassiveTreeAdvisor:
         return path
 
     @staticmethod
-    def score_node(mods: list[str], goals: list[str]) -> tuple[float, list[str]]:
+    def score_node(
+        mods: list[str],
+        goals: list[str],
+        *,
+        profile: DynamicBuildWeightProfile | None = None,
+        node_type: str = "notable",
+        name: str = "",
+    ) -> tuple[float, list[str]]:
+        if profile is not None:
+            dyn_score = profile.prefilter_score_node(mods, node_type=node_type, name=name)
+            if dyn_score <= 0:
+                return 0.0, []
+            text = " \n ".join(mods).lower()
+            matched = [kw for kw in profile.stat_weights if kw in text][:4]
+            return dyn_score, matched or [profile.archetype_signature]
         text = " \n ".join(mods).lower()
         if not text:
             return 0.0, []
@@ -116,6 +131,7 @@ class PassiveTreeAdvisor:
         allocated_node_ids: list[int] | None = None,
         *,
         goals: list[str] | None = None,
+        profile: DynamicBuildWeightProfile | None = None,
         max_travel_points: int = 5,
         include_anoints: bool = True,
         limit: int = 12,
@@ -135,7 +151,9 @@ class PassiveTreeAdvisor:
                 nd = tg.nodes_by_id[nid]
                 if nd["node_type"] not in {"notable", "keystone", "jewel_socket"} or nd["ascendancy_name"]:
                     continue
-                raw_score, matched = self.score_node(nd["mods"], active_goals)
+                raw_score, matched = self.score_node(
+                    nd["mods"], active_goals, profile=profile, node_type=nd["node_type"], name=nd["name"]
+                )
                 if raw_score <= 0:
                     continue
                 nearby_candidates.append(
@@ -158,7 +176,9 @@ class PassiveTreeAdvisor:
             for nid, nd in tg.nodes_by_id.items():
                 if nid in allocated_set or nd["node_type"] != "notable" or nd["ascendancy_name"]:
                     continue
-                raw_score, matched = self.score_node(nd["mods"], active_goals)
+                raw_score, matched = self.score_node(
+                    nd["mods"], active_goals, profile=profile, node_type=nd["node_type"], name=nd["name"]
+                )
                 if raw_score <= 0:
                     continue
                 anoint_candidates.append(
@@ -175,7 +195,8 @@ class PassiveTreeAdvisor:
             anoint_candidates.sort(key=lambda c: c["score"], reverse=True)
 
         return {
-            "goals": active_goals,
+            "goals": [profile.archetype_signature] if profile is not None else active_goals,
+            "weight_mode": "dynamic_build_profile" if profile is not None else "goal_presets_fallback",
             "available_goal_presets": sorted(GOAL_PATTERNS.keys()),
             "allocated_nodes_count": len(allocated_set),
             "max_travel_points": max_travel_points,
@@ -188,6 +209,7 @@ class PassiveTreeAdvisor:
         allocated_node_ids: list[int],
         *,
         goals: list[str] | None = None,
+        profile: DynamicBuildWeightProfile | None = None,
         max_travel_points: int = 3,
         limit: int = 12,
     ) -> dict[str, Any]:
@@ -207,55 +229,102 @@ class PassiveTreeAdvisor:
                         starts.add(nb)
         asc_alloc = {nid for nid in valid_alloc if tg.nodes_by_id[nid]["ascendancy_name"]}
 
-        sub_nodes = main_alloc | starts
-        adj: dict[int, set[int]] = {u: {v for v in tg.graph.neighbors(u) if v in sub_nodes} for u in sub_nodes}
-        peeled: set[int] = set()
-        changed = True
-        while changed:
-            changed = False
-            for u in list(sub_nodes - peeled):
-                if tg.nodes_by_id[u]["node_type"] != "small":
-                    continue
-                if sum(1 for v in adj[u] if v not in peeled) <= 1:
-                    peeled.add(u)
-                    changed = True
+        from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
+
+        opt = PassiveTreeOptimizer(tg)
+        start_id = next(iter(starts)) if starts else None
+        if start_id is not None:
+            dead_ids, cycle_ids = opt.find_removable_small_nodes(main_alloc, start_id)
+            branches = opt.compute_branch_costs(main_alloc, start_id)
+        else:
+            dead_ids, cycle_ids, branches = [], [], []
 
         dead_end_stubs = [
             {"node_id": nid, "name": tg.nodes_by_id[nid]["name"], "mods": tg.nodes_by_id[nid]["mods"][:2]}
-            for nid in sorted(peeled)
+            for nid in dead_ids
+        ]
+        redundant_cycle_nodes = [
+            {
+                "node_id": nid,
+                "name": tg.nodes_by_id[nid]["name"],
+                "is_attribute_travel": opt.is_attribute_travel(tg.nodes_by_id[nid]),
+                "mods": tg.nodes_by_id[nid]["mods"][:2],
+            }
+            for nid in cycle_ids
         ]
 
         small_count = sum(1 for nid in main_alloc if tg.nodes_by_id[nid]["node_type"] == "small")
+        attr_count = sum(1 for nid in main_alloc if opt.is_attribute_travel(tg.nodes_by_id[nid]))
         notable_count = sum(1 for nid in main_alloc if tg.nodes_by_id[nid]["node_type"] == "notable")
         keystone_count = sum(1 for nid in main_alloc if tg.nodes_by_id[nid]["node_type"] == "keystone")
         socket_count = sum(1 for nid in main_alloc if tg.nodes_by_id[nid]["node_type"] == "jewel_socket")
+
+        total_main = max(len(main_alloc), 1)
+        travel_ratio = round(small_count / total_main, 3)
+        attr_ratio = round(attr_count / total_main, 3)
+        overpriced_branches = [
+            b for b in branches if not b["is_bridge"] and int(b["marginal_points"]) >= 6
+        ]
+
+        # Reward-vs-Penalty tree efficiency score (0-100)
+        eff_score = 100.0
+        eff_score -= 12.0 * len(dead_end_stubs)
+        eff_score -= 10.0 * len(redundant_cycle_nodes)
+        eff_score -= 6.0 * len(overpriced_branches)
+        if attr_ratio > 0.22:
+            eff_score -= min(22.0, (attr_ratio - 0.22) * 140.0)
+        if travel_ratio > 0.72:
+            eff_score -= min(18.0, (travel_ratio - 0.72) * 120.0)
+        if notable_count + keystone_count + socket_count >= int(total_main * 0.24):
+            eff_score += 5.0
+        eff_score = round(max(0.0, min(100.0, eff_score)), 1)
 
         audit_goals = goals or ["phys_mitigation", "mana_spirit", "chaos_dot", "comfort_mobility", "offense_pivot"]
         alts = self.find_alternatives(
             allocated_node_ids=list(valid_alloc),
             goals=audit_goals,
+            profile=profile,
             max_travel_points=max_travel_points,
             include_anoints=False,
             limit=limit,
         )
 
+        recs: list[str] = []
+        if dead_end_stubs:
+            recs.append(f"Remove {len(dead_end_stubs)} dead-end travel stub(s).")
+        if redundant_cycle_nodes:
+            recs.append(
+                f"Break redundant travel loop(s): {len(redundant_cycle_nodes)} removable small node(s) (mostly +5 Attribute) do not disconnect any notable/socket — run tree_plan(action='prune')."
+            )
+        if attr_ratio > 0.22:
+            recs.append(
+                f"High Attribute-highway tax ({attr_count}/{total_main} = {attr_ratio * 100:.1f}%): re-optimize with tree_plan(action='optimize') to prefer closer high-ROI clusters."
+            )
+        if overpriced_branches:
+            names = ", ".join(f"{b['name']} ({b['marginal_points']}pts)" for b in overpriced_branches[:3])
+            recs.append(f"Overpriced far branches (>=6 marginal pts): {names}.")
+        if not recs:
+            recs.append("Tree is clean (0 dead-ends, 0 redundant loops) with efficient travel ratio.")
+
         return {
-            "clean_tree": len(dead_end_stubs) == 0,
+            "clean_tree": len(dead_end_stubs) == 0 and len(redundant_cycle_nodes) == 0,
+            "tree_efficiency_score": eff_score,
             "main_points_allocated": len(main_alloc),
             "ascendancy_points_allocated": len(asc_alloc),
             "small_travel_nodes": small_count,
+            "attribute_travel_nodes": attr_count,
+            "attribute_travel_ratio": attr_ratio,
             "notables_allocated": notable_count,
             "keystones_allocated": keystone_count,
             "jewel_sockets_allocated": socket_count,
-            "travel_ratio": round(small_count / max(len(main_alloc), 1), 3),
+            "travel_ratio": travel_ratio,
             "dead_end_points": len(dead_end_stubs),
             "dead_end_stubs": dead_end_stubs[:20],
+            "redundant_cycle_points": len(redundant_cycle_nodes),
+            "redundant_cycle_nodes": redundant_cycle_nodes[:20],
+            "overpriced_branches": overpriced_branches[:8],
             "missed_adjacent_notables": alts.get("nearby_alternatives", [])[:limit],
-            "recommendation": (
-                "Tree has zero dead-end travel stubs."
-                if not dead_end_stubs
-                else f"Remove {len(dead_end_stubs)} dangling travel point(s) that never reached a notable/keystone/socket and reallocate into nearby high-efficiency notables."
-            ),
+            "recommendation": " ".join(recs),
         }
 
 

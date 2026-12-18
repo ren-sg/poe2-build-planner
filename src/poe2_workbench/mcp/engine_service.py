@@ -204,3 +204,40 @@ class EngineService:
         )
         res = fsm.run(bp, targets=targets, export_build=export_build, to_windows_pob2=to_windows_pob2)
         return res.to_compact_dict()
+
+    def tree_efficiency(
+        self,
+        *,
+        session_id: str,
+        action: str = "audit",
+        stage: str = "comfort",
+        triad_weights: dict[str, float] | None = None,
+        max_iterations: int = 5,
+        max_travel_points: int = 4,
+        candidate_batch_size: int = 36,
+        exploration_ratio: float = 0.30,
+        persist_strategy: bool = True,
+    ) -> dict[str, Any]:
+        """Live PoB2 passive tree efficiency auditor & dynamic reward/penalty optimizer with Qdrant strategy memory."""
+        from poe2_workbench.engine.tree_efficiency import TreeEfficiencyEngine
+
+        eng = TreeEfficiencyEngine(
+            self.get_manager(),
+            db_path=self.cfg.sqlite_path,
+            knowledge_store=self.get_knowledge_store(),
+            settings=self.cfg,
+        )
+        if action == "audit":
+            return eng.audit(session_id, triad_weights=triad_weights, stage=stage)
+        if action == "optimize":
+            return eng.optimize(
+                session_id,
+                triad_weights=triad_weights,
+                stage=stage,
+                max_iterations=max_iterations,
+                max_travel_points=max_travel_points,
+                candidate_batch_size=candidate_batch_size,
+                exploration_ratio=exploration_ratio,
+                persist_strategy=persist_strategy,
+            )
+        return {"error": f"Unknown tree_efficiency action {action!r}. Use 'audit' or 'optimize'."}

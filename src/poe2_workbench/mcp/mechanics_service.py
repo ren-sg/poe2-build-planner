@@ -248,6 +248,13 @@ class MechanicsService:
         radius: str = "large",
         query: str = "",
         limit: int = 20,
+        point_budget: int = 115,
+        goals: list[str] | None = None,
+        required_targets: list[str] | None = None,
+        exclude_keywords: list[str] | None = None,
+        allocated_node_ids: list[int] | None = None,
+        min_jewel_sockets: int = 2,
+        max_jewel_sockets: int = 4,
     ) -> dict[str, Any]:
         tg = self.get_tree_graph()
         if action == "shortest_path":
@@ -258,6 +265,30 @@ class MechanicsService:
             if not start or not targets:
                 return {"error": "Provide `start` and `targets` list"}
             return tg.plan_steiner(start, targets)
+        if action == "optimize":
+            if not start:
+                return {"error": "Provide `start` (e.g., 'Witch', 'Monk', 'Ranger', 'Warrior')"}
+            from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
+
+            return PassiveTreeOptimizer(tg).optimize_tree(
+                start=start,
+                point_budget=point_budget,
+                goals=goals,
+                required_targets=required_targets or targets,
+                exclude_keywords=exclude_keywords,
+                min_jewel_sockets=min_jewel_sockets,
+                max_jewel_sockets=max_jewel_sockets,
+            )
+        if action == "prune":
+            if not allocated_node_ids:
+                return {"error": "Provide `allocated_node_ids` list to prune dead-ends & redundant travel cycles"}
+            from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
+
+            return PassiveTreeOptimizer(tg).prune_tree(
+                allocated_node_ids=allocated_node_ids,
+                start=start,
+                goals=goals,
+            )
         if action == "weapon_set_split":
             if not start:
                 return {"error": "Provide `start`"}
@@ -273,7 +304,7 @@ class MechanicsService:
             return tg.nodes_in_jewel_radius(socket_ref, radius=radius, limit=limit)
         if action == "anoints":
             return {"anoints": tg.list_anoints(query=query, limit=limit)}
-        return {"error": f"Unknown action {action!r}. Use shortest_path, steiner, weapon_set_split, jewel_radius, or anoints."}
+        return {"error": f"Unknown action {action!r}. Use shortest_path, steiner, optimize, prune, weapon_set_split, jewel_radius, or anoints."}
 
     def patch_diff(
         self,

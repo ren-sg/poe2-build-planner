@@ -112,11 +112,12 @@ synthesize_build(
 2. **SKILLS:**
    - `build_session(action="create", level=..., class_name=..., ascendancy_name=..., ops=[set_quest_rewards, set_config(preset="pinnacle_boss")])`
    - `build_patch(ops=[set_main_skill, add_skill_group...])` → **обязательно** `build_session(action="validate_skills")` (`valid: true`, 0 ошибок!).
+   - **Честный Full DPS:** только **1 основной активный скилл** в `include_in_full_dps=True` (запрещено складывать два конкурирующих каста вроде `Firestorm + Flameblast`! Совместно в Full DPS допускаются только асинхронные/триггерные скиллы: Totem, Minion, Cast on Crit/Shock/Freeze, Tempest Bell, Lightning Rod, Orb of Storms, Solar Orb).
    - `sweep_candidates(category="support", metric="offence.full_dps")` для отбора лучших саппортов.
 3. **PASSIVE_TREE:**
-   - `tree_plan(action="steiner", start=..., targets=[...])` (+ 2–4 Jewel Sockets + 8/8 Ascendancy).
-   - `hypothesis_lab(action="audit_tree", allocated_node_ids=...)` → **обязательно** `dead_end_points == 0`!
-   - `hypothesis_lab(action="tree_alternatives", goals=["phys_mitigation", "mana_spirit", "stun_ailment", "offense_pivot"])`.
+   - Стартовый черновик: `tree_plan(action="optimize", start=..., point_budget=..., goals=[...], required_targets=[...], min_jewel_sockets=2)` + 8/8 Ascendancy.
+   - **Живой инструмент эффективности дерева (`tree_efficiency` на `pob2-engine-mcp`):** после экипировки скиллов и гира ОБЯЗАТЕЛЬНО прогнать **`tree_efficiency(session_id=..., action="optimize", stage=...)`** и **`tree_efficiency(action="audit")`**! Инструмент вычисляет **динамические веса** прямо из реального скилла/гира/дефицитов билда (без жёстких таблиц), проверяет реальные class-override ноды PoB2 (напр. Witch `Living Death`/миньоны vs Sorceress `Pure Energy`), срезает нулевые/вредные ветки, обменивает слабейшие ветки на сильнейшие по реальному `%ΔDPS / %ΔEHP` в LuaJIT с квотой 30% свежих кандидатов и сохраняет успешную стратегию в Qdrant с novelty decay.
+   - Требования: **`dead_end_points == 0`**, **`redundant_cycle_points == 0`**, **`dead_weight_count == 0`**, **`off_archetype_count == 0`**, **`unspent_passive_points <= 2`**.
 4. **GEAR & SELECTIVE UNIQUES:**
    - Подбирать роллы через `hypothesis_lab(action="suggest_affix", stage=..., slot=...)`.
    - Подбирать уники через `hypothesis_lab(action="unique_candidates", only_obtainable=True, focus=...)` и проверять через `sweep_candidates(category="unique")` — **не больше `max_unique_items` (<= 3), 0 легаси-уников**.

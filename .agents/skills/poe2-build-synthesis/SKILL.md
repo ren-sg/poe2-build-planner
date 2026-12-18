@@ -31,10 +31,11 @@ description: >-
 - **Non-Legacy / Current-League Uniques Only:**
   - Always pass `only_obtainable=True` to `search_entities` and `hypothesis_lab(action="unique_candidates")` (optionally `league="..."`).
   - Never equip `"No longer obtainable"` legacy uniques (`The Deepest Tower`, `Infernoclasp`, `Wylund's Stake`, etc.) and never exceed `max_unique_items`.
-- **Zero Dead Supports / Weapon Mismatches:** ALWAYS pass `build_session(action="validate_skills")` (`valid: true`, 0 issues).
+- **Zero Dead Supports / Honest Single-Primary Full DPS:** ALWAYS pass `build_session(action="validate_skills")` (`valid: true`, 0 issues). NEVER tick `include_in_full_dps=True` on two competing self-cast/attack skills simultaneously (e.g., `Firestorm + Flameblast`); only **1 primary active skill** may be in Full DPS unless the secondary skill is genuinely asynchronous/triggered (`Totem`, `Minion`, `Meta/Trigger`, `Tempest Bell`, `Lightning Rod`, `Orb of Storms`, `Solar Orb`, `Frost Bomb`, `Living Bomb`, `Sigil`).
 - **Realistic Non-Mirror Gear:** Use `hypothesis_lab(action="suggest_affix", stage=..., slot=...)` and ALWAYS pass `build_session(action="audit_gear", stage=...)` (no 6×T1 mirror rares, respect stage chase-mod caps, include Quality, Runes/Soul Cores, Anoint, Jewels, Flasks, Charms).
-- **Playability & Tree Invariants:**
-  - `hypothesis_lab(action="audit_tree", allocated_node_ids=...)` → `dead_end_points == 0`.
+- **Playability & Live-PoB2 Dynamic Tree Efficiency Invariants:**
+  - Draft trees with `tree_plan(action="optimize", ...)` and ALWAYS finish with **`tree_efficiency(session_id=..., action="optimize")`** + **`tree_efficiency(action="audit")`** (`pob2-engine-mcp`), which derives dynamic weights from exact skill/gear/deficits, measures real live PoB2 `%ΔDPS / %ΔEHP` per branch (catching class-specific overrides like Witch Minion vs Sorceress ES nodes), prunes dead-weight/off-archetype branches, tests 30% novel candidates, and saves strategies to Qdrant with novelty decay.
+  - Require **`dead_end_points == 0`**, **`redundant_cycle_points == 0`**, **`dead_weight_count == 0`**, **`off_archetype_count == 0`**, and **`unspent_passive_points <= 2`**.
   - Boss-viable Mana (`mana_regen + mana_leech >= mana_cost_per_sec` or Blood Magic/Lifetap), `NetLifeRegen >= 0`, `AoE >= 1.4m`, `1–4` active buttons (single Weapon Set I unless `weapon_swap_combos` is enabled), `Spirit Unreserved >= 0`, all 17 Quest Rewards, honest `pinnacle_boss` Configuration.
 - **Red-Mod Honesty:** Check `audit_unsupported_mods` + `unparsed_mod_count`; tag any Custom Mod approximation `ESTIMATED`.
 - **Exploration Quota (Anti-Comfort-Trap 70/30 Rule):** Treat `research_ledger` & Qdrant memory as a *baseline to beat*, never a cookie-cutter template. Every new build MUST execute:

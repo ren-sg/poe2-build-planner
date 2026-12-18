@@ -115,12 +115,22 @@ def tree_plan(
     radius: str = "large",
     query: str = "",
     limit: int = 20,
+    point_budget: int = 115,
+    goals: list[str] | None = None,
+    required_targets: list[str] | None = None,
+    exclude_keywords: list[str] | None = None,
+    allocated_node_ids: list[int] | None = None,
+    min_jewel_sockets: int = 2,
+    max_jewel_sockets: int = 4,
 ) -> dict[str, Any]:
-    """Passive skill tree planner (NetworkX): shortest_path, steiner, weapon_set_split, jewel_radius, anoints."""
+    """Passive skill tree planner (NetworkX): optimize (reward/penalty PCST), prune (break dead-ends & loops), shortest_path, steiner, weapon_set_split, jewel_radius, anoints."""
     return _mechanics.tree_plan(
         action=action, start=start, target=target, targets=targets,
         shared_targets=shared_targets, set1_targets=set1_targets, set2_targets=set2_targets,
         socket_ref=socket_ref, radius=radius, query=query, limit=limit,
+        point_budget=point_budget, goals=goals, required_targets=required_targets,
+        exclude_keywords=exclude_keywords, allocated_node_ids=allocated_node_ids,
+        min_jewel_sockets=min_jewel_sockets, max_jewel_sockets=max_jewel_sockets,
     )
 
 

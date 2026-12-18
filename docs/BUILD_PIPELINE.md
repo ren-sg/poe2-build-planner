@@ -51,7 +51,7 @@ stateDiagram-v2
 |---|---|---|
 | **1. `CONCEPT`** | Создание PoB2-сессии (`level`, `class_name`, `ascendancy_name`), включение всех 17 `set_quest_rewards(preset="endgame_balanced")`, установка честного босс-пресета `pinnacle_boss` (`enemyLevel=82`, `resistancePenalty=-60`). | Полные квестовые награды, единый стандарт босса. |
 | **2. `SKILLS`** | Установка основного скилла (`include_in_full_dps=True`), мультихит/комбо-групп с честным `count` (напр. `Tempest Bell x2`, `Lightning Rod x5`, `Ancestral Warrior Totem + Sunder x3`). | Валидность тегов и оружия (`validate_skills`). |
-| **3. `PASSIVE_TREE`** | Steiner-маршрутизация (`PassiveTreeGraph.plan_steiner`), подключение `ascendancy_start → 4 нотабла` (8/8), распределение `attribute_cycle`, автоматическая проверка `PassiveTreeAdvisor.audit_tree` (с якорем на `ClassStart`) и удаление висящих стабов. | `dead_end_points == 0`, корректно подключённые Jewel Sockets. |
+| **3. `PASSIVE_TREE`** | Стартовый черновик `PassiveTreeOptimizer` + **живой инструмент эффективности `TreeEfficiencyEngine` (`tree_efficiency` MCP)** с нативным LuaJIT `evaluate_tree_power` и динамическими весами `DynamicBuildWeightProfile` (ловит class-override ноды вроде Witch `Living Death`/миньоны, нулевые тотем/броня-ветки и минусовые нотаблы прямо в PoB2, с квотой 30% новых кандидатов и записью стратегий в Qdrant с novelty decay). | `dead_end_points == 0`, `redundant_cycle_points == 0`, `dead_weight_count == 0`, `off_archetype_count == 0`, `unspent <= 2`. |
 | **4. `GEAR`** | Экипировка реалистичных рарных предметов (3P/3S, руны/Soul Cores, quality 20%, anoint, фласки, чармы), сокетирование джевелов в реально взятые сокеты, выборочные актуальные уники. | `audit_gear != unrealistic_mirror`, `uniques <= max_unique_items`, **0 легаси-уников**. |
 | **5. `BUFFS_CONFIG`** | Подключение Spirit-баффов (`Herald`, `Ghost Dance`, `Wind Dancer`, `Scavenged Plating`, `Time of Need`), дебаффов (`Curse`, `Mark`, `Exposure`) и только доказуемых боевых флагов `Configuration`. | `1–4` активные кнопки, `Spirit Unreserved >= 0`, без Weapon Swap II по умолчанию. |
 | **6. `EVALUATE`** | Полный прогон `WeightedBuildEvaluator`: `BuildComfortEvaluator` + `validate_skills` + `audit_gear` + `audit_tree` + проверка политики уников. | Расчёт `objective_rank = (-hard_fail_count, passed_all_targets, triad_score, full_dps)`. |
@@ -66,9 +66,12 @@ stateDiagram-v2
 | Код диагноза | Условие срабатывания | Основная стадия | Запасная ротация | Автоматическая починка в `StageRepairEngine` |
 |---|---|---|---|---|
 | `INVALID_SKILLS` | `validate_skills.valid == False` | `SKILLS` | — | Удаление несовместимых саппортов + пересборка чистой связки |
+| `FULL_DPS_DOUBLE_COUNTING` | `> 1` конкурирующий self-cast/attack скилл в `Full DPS` | `SKILLS` | — | Оставить 1 основной скилл в Full DPS (только асинхронные тотемы/триггеры/сферы могут суммироваться) |
 | `LEGACY_UNIQUE_EQUIPPED` | Уник с `is_obtainable == False` | `GEAR` | — | Авто-выброс легаси-уника и замена на актуальный редкий предмет |
 | `TOO_MANY_UNIQUES` | `len(uniques) > max_unique_items` | `GEAR` | — | Замена наименее эффективного уника на реалистичную рарку |
 | `TREE_DEAD_ENDS` | `dead_end_points > 0` | `PASSIVE_TREE` | — | Авто-деаллокация висящих travel-нод |
+| `TREE_REDUNDANT_CYCLE` | `redundant_cycle_points > 0` (петля лишних `+5 Attribute`) | `PASSIVE_TREE` | — | Авто-прунинг лишних рёбер цикла (`PassiveTreeOptimizer.prune_tree`) |
+| `UNSPENT_PASSIVE_POINTS` | `unspent_passive_points > 2` | `PASSIVE_TREE` | — | Доинвестирование свободных поинтов в ближайшие high-ROI нотаблы |
 | `ATTR_DEFICIT` | Нехватка `STR / DEX / INT` | `PASSIVE_TREE` | `GEAR` | Переключение `attribute_cycle` на travel-нодах в сторону дефицита |
 | `SPIRIT_DEFICIT` | `spirit_unreserved < 0` | `BUFFS_CONFIG` | `GEAR` | Коррекция резерваций Spirit или добор `+Spirit` на слотах |
 | `ELE_RES_UNCAP` | `min(Fire, Cold, Light) < 75%` | `GEAR` | `PASSIVE_TREE` | Добор резистов / рун на броне и кольцах |
@@ -156,15 +159,16 @@ engine/lua/
   rpc/scorecard.lua         # Компактный scorecard и CalcBreakdown
   rpc/patcher.lua           # Атомарные патчи билда + Current-variant & legacy-guard
   rpc/validators.lua        # validate_skills, extract_build_patterns, get_config, quest_rewards
+  rpc/tree_power.lua        # Нативный LuaJIT evaluate_tree_power (реальные %ΔDPS/%ΔEHP и class-override ноды)
 
 src/poe2_workbench/
   db/schema.py              # WorkbenchDatabase + SQLite Schema v3 (FTS5 + synthesis_runs)
   etl/                      # WorkbenchSyncer, SqliteGameDataLoader, SnapshotDiffer, PatchNotesIngestor
-  graphs/                   # PassiveTreeGraph, MechanicsGraph (NetworkX)
+  graphs/                   # PassiveTreeGraph, PassiveTreeOptimizer (PCST + cycle pruner), MechanicsGraph
   search/                   # EmbeddingClient, EntityVectorIndexer, HybridSearcher, QdrantKnowledgeStore
-  engine/                   # PoB2WorkerPool, BuildSessionManager, AffixCatalog, GearRealismAuditor,
-                            # BuildComfortEvaluator, PoB2ShareCodeCodec, BuildImporter
-  hypotheses/               # HypothesisRegistry, PassiveTreeAdvisor, UniqueAdvisor
+  engine/                   # PoB2WorkerPool, BuildSessionManager, TreeEfficiencyEngine (live PoB2 audit/optimize),
+                            # AffixCatalog, GearRealismAuditor, BuildComfortEvaluator, PoB2ShareCodeCodec, BuildImporter
+  hypotheses/               # DynamicBuildWeightProfile, HypothesisRegistry, PassiveTreeAdvisor, UniqueAdvisor
   filters/                  # NeverSinkRepository, OverlayValidator, OverlayCompiler, BuildOverlayDrafter
   synthesis/                # BuildStateMachine, WeightedBuildEvaluator, StageRepairEngine,
                             # ArchetypeCatalog, blueprints/{warbringer,deadeye,invoker}.py

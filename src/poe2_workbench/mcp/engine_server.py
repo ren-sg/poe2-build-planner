@@ -157,6 +157,32 @@ def synthesize_build(
     )
 
 
+@mcp.tool()
+def tree_efficiency(
+    session_id: str,
+    action: str = "audit",
+    stage: str = "comfort",
+    triad_weights: dict[str, float] | None = None,
+    max_iterations: int = 5,
+    max_travel_points: int = 4,
+    candidate_batch_size: int = 36,
+    exploration_ratio: float = 0.30,
+    persist_strategy: bool = True,
+) -> dict[str, Any]:
+    """Live PoB2 passive tree efficiency tool (`audit` or `optimize`): derives dynamic weights from exact build/gear/skill, catches class-specific off-archetype & zero-ROI nodes in real PoB2, optimizes with 70/30 exploration, and persists strategies to Qdrant with novelty decay."""
+    return _service.tree_efficiency(
+        session_id=session_id,
+        action=action,
+        stage=stage,
+        triad_weights=triad_weights,
+        max_iterations=max_iterations,
+        max_travel_points=max_travel_points,
+        candidate_batch_size=candidate_batch_size,
+        exploration_ratio=exploration_ratio,
+        persist_strategy=persist_strategy,
+    )
+
+
 def main() -> None:
     """Run pob2-engine-mcp over stdio."""
     _ = Path.cwd()

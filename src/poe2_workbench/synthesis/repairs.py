@@ -165,13 +165,26 @@ class StageRepairEngine:
         hint = self._query_qdrant_hint(diagnosis, blueprint.archetype)
 
         # 1. Try deterministic stage-specific automatic fixes first for structural hard fails
-        if stage == BuildStage.PASSIVE_TREE and diagnosis.code == "TREE_DEAD_ENDS":
-            stubs = [s["node_id"] for s in (baseline_eval.tree_audit.get("dead_end_stubs") or [])]
-            if stubs:
-                ops = [{"op": "deallocate_nodes", "nodes": stubs}]
-                ok, ev = self._try_candidate_ops(session_id, ops, targets, baseline_eval, focus_diagnosis=diagnosis)
-                if ok:
-                    return RepairOutcome(True, f"Pruned {len(stubs)} dead-end passive travel stub(s)", stage, ev, hint, ops)
+        if stage == BuildStage.PASSIVE_TREE and diagnosis.code in {"TREE_DEAD_ENDS", "TREE_REDUNDANT_CYCLE"}:
+            patterns = self.manager.extract_patterns(session_id, include_allocated_ids=True)
+            alloc_ids = [int(n) for n in (patterns.get("allocated_node_ids") or [])]
+            if alloc_ids:
+                from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
+
+                pr = PassiveTreeOptimizer(self.evaluator.tree_graph).prune_tree(alloc_ids)
+                to_drop = sorted(set(pr.get("dead_ends_removed") or []) | set(pr.get("cycle_nodes_removed") or []))
+                if to_drop:
+                    ops = [{"op": "deallocate_nodes", "nodes": to_drop}]
+                    ok, ev = self._try_candidate_ops(session_id, ops, targets, baseline_eval, focus_diagnosis=diagnosis)
+                    if ok:
+                        return RepairOutcome(
+                            True,
+                            f"Pruned {len(to_drop)} wasted passive node(s) (dead-ends={len(pr.get('dead_ends_removed') or [])}, cycles={len(pr.get('cycle_nodes_removed') or [])})",
+                            stage,
+                            ev,
+                            hint,
+                            ops,
+                        )
 
         if stage == BuildStage.PASSIVE_TREE and diagnosis.code == "ATTR_DEFICIT":
             deficits = baseline_eval.invariants.get("attr_deficits") or {}
@@ -313,6 +326,8 @@ class StageRepairEngine:
             "phys_max_hit": ["phys_mitigation"],
             "res_deficit": ["chaos_dot"],
             "mana_sustain": ["mana_spirit"],
+            "unspent_points": ["offense_pivot", "phys_mitigation", "mana_spirit", "comfort_mobility"],
+            "tree_efficiency": ["offense_pivot", "phys_mitigation", "mana_spirit"],
         }
         goals = goal_map.get(diagnosis.repair_tag, ["phys_mitigation", "offense_pivot"])
         tg: PassiveTreeGraph = self.evaluator.tree_graph

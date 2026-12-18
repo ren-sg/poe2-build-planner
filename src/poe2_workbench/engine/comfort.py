@@ -164,7 +164,7 @@ class BuildComfortEvaluator:
             "buttons_within_target": buttons <= max_btns,
             "uses_weapon_swap": uses_weapon_swap,
             "no_weapon_swap": not (avoid_weapon_swap and uses_weapon_swap),
-            "passive_points_utilized": unspent_pts <= 10,
+            "passive_points_utilized": unspent_pts <= 3,
             "unspent_passive_points": unspent_pts,
             "unparsed_red_mods": int(scorecard.get("unparsed_mod_count", 0)),
         }

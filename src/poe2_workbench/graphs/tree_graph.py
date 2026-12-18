@@ -83,7 +83,13 @@ class PassiveTreeGraph:
                 # Avoid routing through ascendancy subtrees unless explicitly requested
                 u_asc = bool(self.nodes_by_id[u]["ascendancy_name"])
                 v_asc = bool(self.nodes_by_id[v]["ascendancy_name"])
-                weight = 1 if (u_asc == v_asc) else 100
+                if u_asc != v_asc:
+                    weight = 100.0
+                else:
+                    # Slight penalty on pure +5 Attribute highway nodes so Steiner prefers useful cluster passives
+                    u_attr = self.nodes_by_id[u]["name"].lower() == "attribute"
+                    v_attr = self.nodes_by_id[v]["name"].lower() == "attribute"
+                    weight = 1.0 + (0.15 if u_attr else 0.0) + (0.15 if v_attr else 0.0)
                 self.graph.add_edge(u, v, weight=weight)
         con.close()
 
@@ -180,7 +186,13 @@ class PassiveTreeGraph:
 
         sub = self.graph.subgraph(comp)
         st = steiner_tree(sub, reachable, weight="weight")
-        alloc_nodes = sorted(st.nodes())
+        # Guarantee zero dead-ends and zero redundant travel-loop small nodes
+        from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
+
+        pruned = PassiveTreeOptimizer(self).prune_tree(
+            list(st.nodes()), start=start_id, protected_node_ids=set(reachable)
+        )
+        alloc_nodes = sorted(pruned.get("allocated_node_ids") or st.nodes())
         point_cost = max(len(alloc_nodes) - 1, 0)  # exclude class_start itself
 
         notables = [

@@ -267,6 +267,7 @@ function M.registerValidators(handlers, ctx)
 			if sg.enabled ~= false and sg.gemList and #sg.gemList > 0 then
 				local actives, supports = {}, {}
 				local isCurse, isMark, isPersistent, isMeta = false, false, false, false
+				local isAsyncDps, isChannelling = false, false
 				for _, g in ipairs(sg.gemList) do
 					if g.enabled ~= false then
 						local ge = g.grantedEffect or (g.gemData and g.gemData.grantedEffect)
@@ -282,7 +283,24 @@ function M.registerValidators(handlers, ctx)
 							end
 							if (st and st[SkillType.Mark]) or low:find("mark") then isMark = true end
 							if st and (st[SkillType.Persistent] or st[SkillType.Aura] or st[SkillType.Buff]) then isPersistent = true end
-							if low:find("cast on ") or low:find("cast when ") or low:find("blasphemy") then isMeta = true end
+							if low:find("cast on ") or low:find("cast when ") or low:find("cast while ") or low:find("blasphemy") or low:find("invocation") then
+								isMeta = true
+								isAsyncDps = true
+							end
+							if st and (
+								(SkillType.Totem and st[SkillType.Totem])
+								or (SkillType.Minion and st[SkillType.Minion])
+								or (SkillType.Triggered and st[SkillType.Triggered])
+								or (SkillType.Persistent and st[SkillType.Persistent])
+							) then
+								isAsyncDps = true
+							end
+							if low:find("totem") or low:find("ballista") or low:find("tempest bell") or low:find("lightning rod") or low:find("orb of storms") or low:find("solar orb") or low:find("frost bomb") or low:find("living bomb") or low:find("sigil of power") or low:find("herald of") then
+								isAsyncDps = true
+							end
+							if (st and ((SkillType.Channel and st[SkillType.Channel]) or (SkillType.Channelled and st[SkillType.Channelled]))) or low:find("flameblast") or low:find("incinerate") then
+								isChannelling = true
+							end
 						end
 					end
 				end
@@ -301,6 +319,8 @@ function M.registerValidators(handlers, ctx)
 					set1 = sg.set1 ~= false,
 					set2 = sg.set2 == true,
 					include_in_full_dps = sg.includeInFullDPS == true,
+					is_async_dps = isAsyncDps,
+					is_channelling = isChannelling,
 					count = (sg.gemList[1] and sg.gemList[1].count) or 1,
 					skill_part = (sg.gemList[1] and sg.gemList[1].skillPart) or nil,
 				}

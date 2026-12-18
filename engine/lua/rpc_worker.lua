@@ -24,6 +24,7 @@ local U = require("rpc.utils")
 local SC = require("rpc.scorecard")
 local PatcherMod = require("rpc.patcher")
 local ValidatorsMod = require("rpc.validators")
+local TreePowerMod = require("rpc.tree_power")
 
 local ctx = {
 	configOptionsList = configOptionsList,
@@ -196,6 +197,7 @@ function handlers.sweep_candidates(params)
 end
 
 ValidatorsMod.registerValidators(handlers, ctx)
+TreePowerMod.registerTreePower(handlers, ctx)
 
 -- ---------------------------------------------------------------------------
 -- NDJSON Main Loop

@@ -237,6 +237,60 @@ class WeightedBuildEvaluator:
                 )
             )
 
+        if targets.require_clean_tree and int(tree_audit.get("redundant_cycle_points", 0)) > 0:
+            cyc_pts = int(tree_audit["redundant_cycle_points"])
+            diagnoses.append(
+                DiagnosisItem(
+                    code="TREE_REDUNDANT_CYCLE",
+                    severity=DiagnosisSeverity.HARD_FAIL,
+                    message=f"{cyc_pts} redundant small travel node(s) forming unnecessary passive tree loop(s) — prune and reallocate into higher-ROI notables",
+                    current_value=cyc_pts,
+                    target_value=0,
+                    deficit_ratio=min(1.0, cyc_pts / 8.0),
+                    target_stage=BuildStage.PASSIVE_TREE,
+                    repair_tag="tree_redundant_cycle",
+                )
+            )
+
+        unspent_pts = int(inv.get("unspent_passive_points", 0) or 0)
+        if targets.require_clean_tree and unspent_pts > 2:
+            diagnoses.append(
+                DiagnosisItem(
+                    code="UNSPENT_PASSIVE_POINTS",
+                    severity=DiagnosisSeverity.HARD_FAIL,
+                    message=f"{unspent_pts} unspent passive skill point(s) left unused (max allowed: 2)",
+                    current_value=unspent_pts,
+                    target_value=0,
+                    deficit_ratio=min(1.0, unspent_pts / 15.0),
+                    target_stage=BuildStage.PASSIVE_TREE,
+                    repair_tag="unspent_points",
+                )
+            )
+
+        # Honest Full DPS check: forbid ticking >1 competing self-cast/self-attack skill in includeInFullDPS
+        competing_full_dps = [
+            str(s.get("active") or f"Group#{s.get('index')}")
+            for s in (patterns.get("skills") or [])
+            if s.get("include_in_full_dps") and not s.get("is_async_dps", False)
+        ]
+        if len(competing_full_dps) > 1:
+            diagnoses.append(
+                DiagnosisItem(
+                    code="FULL_DPS_DOUBLE_COUNTING",
+                    severity=DiagnosisSeverity.HARD_FAIL,
+                    message=(
+                        f"{len(competing_full_dps)} competing self-cast/attack skills are simultaneously ticked in Full DPS "
+                        f"({', '.join(competing_full_dps)}): you cannot cast both at 100% uptime. Keep 1 primary skill "
+                        f"in Full DPS (only async Totems/Minions/Triggers/Bells/Rods/Orbs may co-count)."
+                    ),
+                    current_value=", ".join(competing_full_dps),
+                    target_value="1 primary active skill (+ optional async combo/triggers)",
+                    deficit_ratio=1.0,
+                    target_stage=BuildStage.SKILLS,
+                    repair_tag="full_dps_honesty",
+                )
+            )
+
         if int(ch.get("active_buttons", 1)) > targets.max_active_buttons:
             btns = int(ch.get("active_buttons", 1))
             diagnoses.append(
@@ -348,6 +402,22 @@ class WeightedBuildEvaluator:
                     deficit_ratio=(targets.min_defense_score - float(tb["defense_score"])) / 100.0,
                     target_stage=BuildStage.PASSIVE_TREE,
                     repair_tag="ehp_deficit",
+                )
+            )
+
+        tree_eff = float(tree_audit.get("tree_efficiency_score", 100.0) or 100.0)
+        attr_ratio = float(tree_audit.get("attribute_travel_ratio", 0.0) or 0.0)
+        if tree_eff < 72.0 or attr_ratio > 0.25:
+            diagnoses.append(
+                DiagnosisItem(
+                    code="TREE_EFFICIENCY_LOW",
+                    severity=DiagnosisSeverity.SOFT_TARGET,
+                    message=f"Passive tree efficiency is {tree_eff:.1f}/100 (Attribute-highway ratio {attr_ratio * 100:.1f}%) — tighten routing via PassiveTreeOptimizer",
+                    current_value=tree_eff,
+                    target_value=80.0,
+                    deficit_ratio=max(0.0, (80.0 - tree_eff) / 80.0),
+                    target_stage=BuildStage.PASSIVE_TREE,
+                    repair_tag="tree_efficiency",
                 )
             )
 

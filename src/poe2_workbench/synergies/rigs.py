@@ -284,8 +284,116 @@ class BenchmarkRigCatalog:
                         attr_mods=["+35 to Dexterity", "+25 to Strength"],
                     ),
                     {
-                        "op": "set_main_skill", "skill": "Lightning Spear", "level": 20, "quality": 20,
+                        "op": "set_main_skill", "active_skill": {"name": "Lightning Spear", "level": 20, "quality": 20},
                         "supports": ["Martial Tempo", "Primal Armament", "Elemental Focus", "Lightning Infusion"],
+                        "include_in_full_dps": True,
+                    },
+                ],
+            )
+        )
+
+        # 4b. MELEE — Dual One-Hand Swords (Huntress Amazon)
+        rigs.append(
+            BenchmarkRig(
+                name="melee_dual_sword",
+                archetype="melee",
+                description="Huntress Amazon Dual-Wield 1H Swords EV/Accuracy/Crit melee rig (Charged Slash)",
+                class_name="Huntress",
+                ascendancy_name="Amazon",
+                level=88,
+                main_skill="Charged Slash",
+                weapon_types=["One Hand Sword"],
+                damage_types=["Physical", "Lightning", "Elemental"],
+                setup_ops=[
+                    *self._base_ops("Huntress", "Amazon"),
+                    {
+                        "op": "equip_item", "slot": "Weapon 1", "base_name": "Messer",
+                        "item_name": "Rig Dual Sword MH", "quality": 20, "sockets": 1,
+                        "runes": ["Greater Iron Rune"],
+                        "mods": [
+                            "135% increased Physical Damage",
+                            "Adds 22 to 46 Physical Damage",
+                            "15% increased Attack Speed",
+                            "+320 to Accuracy Rating",
+                        ],
+                    },
+                    {
+                        "op": "equip_item", "slot": "Weapon 2", "base_name": "Messer",
+                        "item_name": "Rig Dual Sword OH", "quality": 20, "sockets": 1,
+                        "runes": ["Greater Iron Rune"],
+                        "mods": [
+                            "135% increased Physical Damage",
+                            "Adds 22 to 46 Physical Damage",
+                            "15% increased Attack Speed",
+                            "+320 to Accuracy Rating",
+                        ],
+                    },
+                    *_standard_defensive_jewellery_and_armour(
+                        body_base="Wyrmscale Coat",
+                        body_mods=["110% increased Evasion Rating", "+120 to maximum Life", "+35 to Dexterity", "+34% to Fire Resistance"],
+                        helm_base="Viper Cap",
+                        helm_mods=["110% increased Evasion Rating", "+95 to maximum Life", "+32% to Lightning Resistance"],
+                        gloves_base="Swift Bracers",
+                        boots_base="Sleek Boots",
+                        attr_mods=["+40 to Dexterity", "+30 to Strength"],
+                    ),
+                    {
+                        "op": "set_main_skill", "active_skill": {"name": "Charged Slash", "level": 20, "quality": 20},
+                        "supports": ["Martial Tempo", "Close Combat", "Primal Armament", "Elemental Focus"],
+                        "include_in_full_dps": True,
+                    },
+                ],
+            )
+        )
+
+        # 4c. MELEE — Dual Daggers (Huntress Amazon 15% Base Crit)
+        rigs.append(
+            BenchmarkRig(
+                name="melee_dual_dagger",
+                archetype="melee",
+                description="Huntress Amazon Dual-Wield Daggers 15% Base Crit EV/Chaos/Phys rig (Shadow Assault)",
+                class_name="Huntress",
+                ascendancy_name="Amazon",
+                level=88,
+                main_skill="Shadow Assault",
+                weapon_types=["Dagger"],
+                damage_types=["Physical", "Chaos", "Poison"],
+                setup_ops=[
+                    *self._base_ops("Huntress", "Amazon"),
+                    {
+                        "op": "equip_item", "slot": "Weapon 1", "base_name": "Honed Dagger",
+                        "item_name": "Rig Dual Dagger MH", "quality": 20, "sockets": 1,
+                        "runes": ["Greater Iron Rune"],
+                        "mods": [
+                            "135% increased Physical Damage",
+                            "Adds 18 to 38 Physical Damage",
+                            "15% increased Attack Speed",
+                            "+320 to Accuracy Rating",
+                        ],
+                    },
+                    {
+                        "op": "equip_item", "slot": "Weapon 2", "base_name": "Honed Dagger",
+                        "item_name": "Rig Dual Dagger OH", "quality": 20, "sockets": 1,
+                        "runes": ["Greater Iron Rune"],
+                        "mods": [
+                            "135% increased Physical Damage",
+                            "Adds 18 to 38 Physical Damage",
+                            "15% increased Attack Speed",
+                            "+320 to Accuracy Rating",
+                        ],
+                    },
+                    *_standard_defensive_jewellery_and_armour(
+                        body_base="Wyrmscale Coat",
+                        body_mods=["110% increased Evasion Rating", "+120 to maximum Life", "+35 to Dexterity", "+34% to Fire Resistance"],
+                        helm_base="Viper Cap",
+                        helm_mods=["110% increased Evasion Rating", "+95 to maximum Life", "+32% to Lightning Resistance"],
+                        gloves_base="Swift Bracers",
+                        boots_base="Sleek Boots",
+                        attr_mods=["+40 to Dexterity", "+30 to Intelligence"],
+                    ),
+                    {
+                        "op": "set_main_skill", "active_skill": {"name": "Shadow Assault", "level": 20, "quality": 20},
+                        "supports": ["Martial Tempo", "Close Combat", "Heavy Swing", "Supercritical"],
                         "include_in_full_dps": True,
                     },
                 ],

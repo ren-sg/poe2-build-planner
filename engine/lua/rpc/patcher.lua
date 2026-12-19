@@ -306,8 +306,16 @@ function M.createPatcher(ctx)
 
 			elseif kind == "set_main_skill" or kind == "add_skill_group" then
 				local gemList = {}
-				if op.active_skill then
-					gemList[#gemList + 1] = M.makeGemInstance(op.active_skill)
+				local primarySpec = op.active_skill or op.skill
+				if primarySpec then
+					if type(primarySpec) == "string" and (op.level or op.quality) then
+						primarySpec = {
+							name = primarySpec,
+							level = tonumber(op.level) or 20,
+							quality = tonumber(op.quality) or 0,
+						}
+					end
+					gemList[#gemList + 1] = M.makeGemInstance(primarySpec)
 				end
 				for _, sg in ipairs(op.supports or {}) do
 					gemList[#gemList + 1] = M.makeGemInstance(sg)

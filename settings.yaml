@@ -98,6 +98,8 @@ synergies:
         - melee_2h_mace
         - melee_1h_shield
         - melee_spear
+        - melee_dual_sword
+        - melee_dual_dagger
       range:
         - range_bow
         - range_crossbow

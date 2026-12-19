@@ -77,6 +77,23 @@
 - `price_weight_anchor_divines` (`100.0`): якорь непрерывного веса цены (`100 Div = 100.0`).
 - `cache_ttl_hours` (`12`), `rare_anchor_ttl_days` (`3`): частота устаревания кэша и якорей Trade2.
 
+### `tree_optimization` — Продвинутые алгоритмы построения пассивного дерева
+Модуль [`src/poe2_workbench/graphs/tree_algorithms.py`](../src/poe2_workbench/graphs/tree_algorithms.py) реализует 5 настраиваемых алгоритмов поверх графа дерева и живого PoB2:
+- **`jewel_sockets` (дисциплина Jewel Sockets):**
+  - `static_reward` (`6.2`, снижено с `11.5`) и `live_roi_multiplier` (`0.65`) — уменьшают перекос в сторону сокетов, чтобы дерево не тратило 5–6 очков через мёртвые нотаблы ради одного джевела.
+  - `max_travel_points` (`3`), `dead_bridge_notable_penalty` (`2.5`), `allow_drop_socketed_in_optimize` (`true`) — запрещают дальние обходы ради сокета и позволяют оптимизатору снимать неудачно стоящий сокет целиком с его «мёртвым коридором».
+- **`routing` (`ArchetypeWeightedRouter` — взвешенный Штейнер):**
+  - `dead_notable_traversal_penalty` (`2.4`) — сильно штрафует прохождение маршрута сквозь нецелевые нотаблы (например, `Harness the Elements`, `Staggering Wounds`, `Unleash Fire` в pure-phys билде).
+  - `attr_highway_penalty` (`0.25`), `useful_node_discount` (`0.35`), `starter_zone_discount` (`0.20`) — заставляют маршрут «прилипать» к полезным стартовым и профильным кластерам вместо пустых проходок.
+- **`starter_and_comfort` (`StarterComfortScorer` — приоритет 1-очковых и стартовых нодов):**
+  - `starter_radius_hops` (`6`), `starter_node_bonus` (`0.40`), `one_point_bonus` (`0.50`), `comfort_stat_bonus` (`0.30`) — поощряют 1-очковые и стартовые ноды комфорта (MS / AS / Cast Speed / Skill Speed / AoE / Accuracy вроде `Primal Instinct`).
+  - `guarantee_nearby_hops` (`2`) — гарантированно включает все ближние (1–2 хопа) нотаблы в батч живой проверки PoB2.
+- **`bridge_shortcuts` (`BridgeShortcutRerouter` — 2-opt сжатие развилок и короткие мосты):**
+  - Ищет короткие мосты (`max_bridge_points: 3`), соединяющие две ветки дерева на расстоянии `>= min_existing_tree_distance` (`6`), которые позволяют удалить более длинный обход (или потратить `+1` очко `max_net_extra_points: 1`, если мост проходит через сильный стартовый нотабл).
+- **`knapsack_swaps` (`KnapsackBranchSwapper` + `SubtreeBranchExtractor` — `k-for-m` рюкзачный своп):**
+  - `collapse_dead_corridors` (`true`) — схлопывает цепочки «мёртвый мост-нотабл → сокет/нод» в единую снимаемую ветку с её реальной стоимостью в очках.
+  - Точный 0/1-рюкзак (`max_drop_branches: 2`, `max_add_branches: 4`, `max_budget_points: 10`) умеет снять 1–2 дорогие/слабые ветки и оптимально распределить освободившиеся очки сразу в 2–4 компактных сильных нода.
+
 ---
 
 ## 3. Примеры инструкций для агента (готовые промпты)

@@ -149,7 +149,7 @@ class PassiveTreeOptimizer:
         goals: list[str],
         *,
         exclude_keywords: list[str] | None = None,
-        jewel_socket_reward: float = 11.5,
+        jewel_socket_reward: float | None = None,
     ) -> float:
         """Compute net reward (positives minus downsides/off-theme penalties) for a single passive node."""
         info = self.tree.nodes_by_id.get(nid)
@@ -157,7 +157,11 @@ class PassiveTreeOptimizer:
             return 0.0
         ntype = info.get("node_type")
         if ntype == "jewel_socket":
-            return jewel_socket_reward
+            if jewel_socket_reward is None:
+                from poe2_workbench.graphs.tree_algorithms import TreeOptimizationConfig
+
+                jewel_socket_reward = TreeOptimizationConfig.from_settings().socket_static_reward
+            return float(jewel_socket_reward)
         if ntype == "class_start":
             return 0.0
 
@@ -442,7 +446,17 @@ class PassiveTreeOptimizer:
             if rew >= 0.4:
                 return 0.85
             return 1.05
-        return 0.9
+        # Penalize walking through dead/off-archetype notables instead of treating every notable as 0.9!
+        if info["node_type"] == "notable":
+            from poe2_workbench.graphs.tree_algorithms import TreeOptimizationConfig
+
+            cfg = TreeOptimizationConfig.from_settings()
+            rew = self.score_node_reward(nid, goals, exclude_keywords=exclude_keywords)
+            if rew <= 0.0:
+                return 1.0 + cfg.dead_notable_traversal_penalty
+            if rew >= 2.5:
+                return max(0.55, 1.0 - cfg.useful_node_discount)
+        return 0.95
 
     def _multi_source_dijkstra(
         self,

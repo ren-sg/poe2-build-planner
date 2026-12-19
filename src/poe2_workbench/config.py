@@ -163,6 +163,52 @@ class Settings(BaseSettings):
             },
         }
 
+    def tree_optimization(self) -> dict[str, Any]:
+        """Return passive tree optimization algorithm settings from root settings.yaml."""
+        raw = self.project_settings().get("tree_optimization") or {}
+        js = raw.get("jewel_sockets") or {}
+        rt = raw.get("routing") or {}
+        sc = raw.get("starter_and_comfort") or {}
+        br = raw.get("bridge_shortcuts") or {}
+        ks = raw.get("knapsack_swaps") or {}
+        return {
+            "jewel_sockets": {
+                "static_reward": float(js.get("static_reward", 6.2)),
+                "live_roi_multiplier": float(js.get("live_roi_multiplier", 0.65)),
+                "max_travel_points": int(js.get("max_travel_points", 3)),
+                "dead_bridge_notable_penalty": float(js.get("dead_bridge_notable_penalty", 2.5)),
+                "allow_drop_socketed_in_optimize": bool(js.get("allow_drop_socketed_in_optimize", True)),
+            },
+            "routing": {
+                "dead_notable_traversal_penalty": float(rt.get("dead_notable_traversal_penalty", 2.4)),
+                "attr_highway_penalty": float(rt.get("attr_highway_penalty", 0.25)),
+                "useful_node_discount": float(rt.get("useful_node_discount", 0.35)),
+                "starter_zone_discount": float(rt.get("starter_zone_discount", 0.20)),
+            },
+            "starter_and_comfort": {
+                "starter_radius_hops": int(sc.get("starter_radius_hops", 6)),
+                "starter_node_bonus": float(sc.get("starter_node_bonus", 0.40)),
+                "one_point_bonus": float(sc.get("one_point_bonus", 0.50)),
+                "comfort_stat_bonus": float(sc.get("comfort_stat_bonus", 0.30)),
+                "guarantee_nearby_hops": int(sc.get("guarantee_nearby_hops", 2)),
+            },
+            "bridge_shortcuts": {
+                "enabled": bool(br.get("enabled", True)),
+                "max_bridge_points": int(br.get("max_bridge_points", 3)),
+                "min_existing_tree_distance": int(br.get("min_existing_tree_distance", 6)),
+                "max_net_extra_points": int(br.get("max_net_extra_points", 1)),
+                "max_candidates_per_pass": int(br.get("max_candidates_per_pass", 10)),
+            },
+            "knapsack_swaps": {
+                "enabled": bool(ks.get("enabled", True)),
+                "max_drop_branches": int(ks.get("max_drop_branches", 2)),
+                "max_add_branches": int(ks.get("max_add_branches", 4)),
+                "max_budget_points": int(ks.get("max_budget_points", 10)),
+                "min_total_gain": float(ks.get("min_total_gain", 0.45)),
+                "collapse_dead_corridors": bool(ks.get("collapse_dead_corridors", True)),
+            },
+        }
+
 
 def get_settings() -> Settings:
     """Return a freshly loaded Settings instance."""

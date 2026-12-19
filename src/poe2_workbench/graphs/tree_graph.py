@@ -155,8 +155,14 @@ class PassiveTreeGraph:
         self,
         start: int | str,
         targets: list[int | str],
+        *,
+        profile: Any | None = None,
     ) -> dict[str, Any]:
-        """Connect start node and multiple target notables/keystones with minimal travel points."""
+        """Connect start node and multiple target notables/keystones with minimal travel points.
+
+        When `profile` (`DynamicBuildWeightProfile`) is supplied, uses `ArchetypeWeightedRouter`
+        so Steiner routing avoids dead/off-archetype notables and hugs useful starter/cluster nodes.
+        """
         start_id = self.resolve_node(start)
         if start_id is None:
             return {"error": f"Could not resolve start={start!r}"}
@@ -184,15 +190,20 @@ class PassiveTreeGraph:
                 "unresolved": unresolved,
             }
 
-        sub = self.graph.subgraph(comp)
-        st = steiner_tree(sub, reachable, weight="weight")
-        # Guarantee zero dead-ends and zero redundant travel-loop small nodes
-        from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
+        if profile is not None:
+            from poe2_workbench.graphs.tree_algorithms import ArchetypeWeightedRouter
 
-        pruned = PassiveTreeOptimizer(self).prune_tree(
-            list(st.nodes()), start=start_id, protected_node_ids=set(reachable)
-        )
-        alloc_nodes = sorted(pruned.get("allocated_node_ids") or st.nodes())
+            alloc_nodes = ArchetypeWeightedRouter(self).plan_weighted_steiner(start_id, reachable, profile)
+        else:
+            sub = self.graph.subgraph(comp)
+            st = steiner_tree(sub, reachable, weight="weight")
+            # Guarantee zero dead-ends and zero redundant travel-loop small nodes
+            from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
+
+            pruned = PassiveTreeOptimizer(self).prune_tree(
+                list(st.nodes()), start=start_id, protected_node_ids=set(reachable)
+            )
+            alloc_nodes = sorted(pruned.get("allocated_node_ids") or st.nodes())
         point_cost = max(len(alloc_nodes) - 1, 0)  # exclude class_start itself
 
         notables = [

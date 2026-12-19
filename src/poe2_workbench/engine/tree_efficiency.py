@@ -13,6 +13,13 @@ import networkx as nx
 
 from poe2_workbench.config import Settings, get_settings
 from poe2_workbench.engine.sessions import BuildSessionManager
+from poe2_workbench.graphs.tree_algorithms import (
+    BridgeShortcutRerouter,
+    KnapsackBranchSwapper,
+    StarterComfortScorer,
+    SubtreeBranchExtractor,
+    TreeOptimizationConfig,
+)
 from poe2_workbench.graphs.tree_graph import PassiveTreeGraph
 from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
 from poe2_workbench.hypotheses.dynamic_weights import DynamicBuildWeightProfile
@@ -71,40 +78,13 @@ class TreeEfficiencyEngine:
         start_id: int,
         *,
         protected_ids: set[int] | None = None,
+        profile: DynamicBuildWeightProfile | None = None,
     ) -> list[dict[str, Any]]:
-        """Find every non-bridge allocated notable/keystone/jewel_socket and the exact node IDs freed by dropping it."""
-        tg = self.tree_graph
-        opt = PassiveTreeOptimizer(tg)
-        sub_nodes = set(main_alloc) | {start_id}
-        prot = protected_ids or set()
-        important = [
-            n for n in main_alloc
-            if tg.nodes_by_id[n]["node_type"] in {"notable", "keystone", "jewel_socket"}
-        ]
-        out: list[dict[str, Any]] = []
-        for target in sorted(important):
-            if target in prot:
-                continue
-            rem = sub_nodes - {target}
-            rem_g = tg.graph.subgraph(rem)
-            if start_id not in rem_g:
-                continue
-            comp = nx.node_connected_component(rem_g, start_id)
-            if any(x != target and x not in comp for x in important):
-                # Bridge node connecting other notables — cannot drop alone
-                continue
-            dead_ids, _ = opt.find_removable_small_nodes(comp, start_id)
-            remove_ids = sorted({target} | set(dead_ids))
-            out.append(
-                {
-                    "target_id": target,
-                    "label": tg.nodes_by_id[target]["name"],
-                    "remove_ids": remove_ids,
-                    "marginal_points": len(remove_ids),
-                    "attr_hops": sum(1 for d in dead_ids if opt.is_attribute_travel(tg.nodes_by_id[d])),
-                }
-            )
-        return out
+        """Extract removable leaf branches AND collapsed dead-corridor subtrees (e.g. dead notable -> Jewel Socket)."""
+        cfg = TreeOptimizationConfig.from_settings(self.settings)
+        return SubtreeBranchExtractor(self.tree_graph, cfg).extract_removable_branches(
+            main_alloc, start_id, profile=profile, protected_ids=protected_ids
+        )
 
     def _find_reachable_candidates(
         self,
@@ -159,7 +139,22 @@ class TreeEfficiencyEngine:
             if not path:
                 continue
             attr_hops = sum(1 for p in path[:-1] if opt.is_attribute_travel(tg.nodes_by_id[p]))
+            dead_bridges = sum(
+                1 for p in path[:-1]
+                if tg.nodes_by_id[p]["node_type"] == "notable"
+                and (
+                    profile.is_node_off_archetype(tg.nodes_by_id[p]["mods"], name=tg.nodes_by_id[p]["name"])[0]
+                    or profile.prefilter_score_node(tg.nodes_by_id[p]["mods"], node_type="notable", name=tg.nodes_by_id[p]["name"]) <= 0.35
+                )
+            )
+            tree_cfg = TreeOptimizationConfig.from_settings(self.settings)
+            if nd["node_type"] == "jewel_socket" and len(path) > tree_cfg.socket_max_travel_points:
+                continue
             pre_score = profile.prefilter_score_node(nd["mods"], node_type=nd["node_type"], name=nd["name"])
+            if nd["node_type"] == "jewel_socket":
+                pre_score = min(pre_score, tree_cfg.socket_static_reward) - (tree_cfg.socket_dead_bridge_penalty * dead_bridges)
+            elif dead_bridges > 0:
+                pre_score -= 1.5 * dead_bridges
             if pre_score <= -5.0:
                 continue
             is_novel = nd["name"].lower() not in overused
@@ -172,24 +167,35 @@ class TreeEfficiencyEngine:
                     "path_node_ids": path,
                     "add_ids": path,
                     "attr_hops": attr_hops,
+                    "dead_bridge_notables": dead_bridges,
                     "prefilter_roi": round((pre_score - 0.35 * attr_hops) / len(path), 3),
                     "is_novel": is_novel,
                 }
             )
 
-        # 70/30 Exploration-vs-Exploitation selection:
-        # 70% highest dynamic prefilter_roi, 30% strictly novel/untested reachable notables!
+        # Guarantee ALL 1..guarantee_nearby_hops reachable non-socket notables enter the live PoB2 batch
+        # so 1-point starter/comfort gems (like Primal Instinct) are NEVER starved out by distant clusters!
+        tree_cfg = TreeOptimizationConfig.from_settings(self.settings)
         exploit_k = max(1, int(round(batch_size * (1.0 - exploration_ratio))))
         explore_k = max(1, batch_size - exploit_k)
 
         by_roi = sorted(scored, key=lambda c: (c["prefilter_roi"], -c["travel_points"]), reverse=True)
         chosen: list[dict[str, Any]] = []
         chosen_ids: set[int] = set()
-        for c in by_roi:
-            if len(chosen) >= exploit_k:
+        for c in sorted(
+            (x for x in scored if x["travel_points"] <= tree_cfg.guarantee_nearby_hops and x["node_type"] != "jewel_socket" and x["prefilter_roi"] > -1.0),
+            key=lambda x: (x["travel_points"], -x["prefilter_roi"]),
+        ):
+            if len(chosen) >= max(4, exploit_k // 2):
                 break
             chosen.append(c)
             chosen_ids.add(c["target_id"])
+        for c in by_roi:
+            if len(chosen) >= exploit_k:
+                break
+            if c["target_id"] not in chosen_ids:
+                chosen.append(c)
+                chosen_ids.add(c["target_id"])
 
         novel_pool = [
             c for c in scored
@@ -345,8 +351,8 @@ class TreeEfficiencyEngine:
         attr_count = sum(1 for n in main_alloc if opt.is_attribute_travel(tg.nodes_by_id[n]))
         unspent = int(ch.get("unspent_passive_points", 0) or 0)
 
-        # Compute removable branches and evaluate EVERY ONE in live PoB2!
-        rem_branches = self._compute_removable_branches(main_alloc, start_id)
+        # Compute removable branches (including collapsed dead-corridor subtrees!) and evaluate EVERY ONE in live PoB2!
+        rem_branches = self._compute_removable_branches(main_alloc, start_id, profile=profile)
         power = self._call_pob2_tree_power(
             session_id,
             remove_branches=rem_branches,
@@ -369,12 +375,16 @@ class TreeEfficiencyEngine:
                     }
                 )
 
-        attr_by_tid = {int(b["target_id"]): int(b["attr_hops"]) for b in rem_branches}
+        tree_cfg = TreeOptimizationConfig.from_settings(self.settings)
+        comfort_scorer = StarterComfortScorer(tg, start_id, tree_cfg)
+        meta_by_key = {(int(b["target_id"]), tuple(b["remove_ids"])): b for b in rem_branches}
         scored_branches: list[dict[str, Any]] = []
         dead_weight_branches: list[dict[str, Any]] = []
         for row in power.get("remove_results") or []:
             tid = int(row["target_id"])
-            pts = max(1, int(row.get("marginal_points", 1)))
+            rem_ids = [int(x) for x in (row.get("remove_ids") or [tid])]
+            pts = max(1, int(row.get("marginal_points", len(rem_ids))))
+            bmeta = meta_by_key.get((tid, tuple(sorted(rem_ids))), {})
             rpp = profile.score_live_pob2_delta(
                 dps_pct=float(row.get("dps_contrib_pct", 0.0)),
                 ehp_pct=float(row.get("ehp_contrib_pct", 0.0)),
@@ -384,23 +394,35 @@ class TreeEfficiencyEngine:
                 ele_res_delta=float(row.get("ele_res_contrib", 0.0)),
                 chaos_res_delta=float(row.get("chaos_res_contrib", 0.0)),
                 points=pts,
-                attr_hops=attr_by_tid.get(tid, 0),
+                attr_hops=int(bmeta.get("attr_hops", 0)),
+            )
+            adj_roi = comfort_scorer.adjust_live_roi(
+                node_id=tid,
+                node_type=str(row.get("node_type") or bmeta.get("node_type") or ""),
+                raw_roi=rpp,
+                points=pts,
+                mods=list(row.get("mods") or []),
+                dead_bridge_notables=int(bmeta.get("dead_bridge_notables", 0)),
             )
             entry = {
                 "node_id": tid,
-                "name": row["name"],
+                "name": str(bmeta.get("label") or row["name"]),
                 "node_type": row["node_type"],
                 "marginal_points": pts,
-                "remove_ids": row.get("remove_ids") or [tid],
+                "remove_ids": rem_ids,
                 "dps_contrib_pct": row["dps_contrib_pct"],
                 "ehp_contrib_pct": row["ehp_contrib_pct"],
                 "phys_mh_contrib_pct": row["phys_mh_contrib_pct"],
                 "mana_regen_contrib": row["mana_regen_contrib"],
                 "reward_per_point": rpp,
+                "adjusted_roi": adj_roi,
+                "dead_bridge_notables": int(bmeta.get("dead_bridge_notables", 0)),
+                "is_collapsed_corridor": bool(bmeta.get("is_collapsed_corridor", False)),
                 "mods": (row.get("mods") or [])[:2],
             }
             scored_branches.append(entry)
-            if rpp <= 0.15 and str(row.get("node_type")) != "Jewel":
+            is_jewel = str(row.get("node_type")) == "Jewel"
+            if (rpp <= 0.15 and not is_jewel) or (entry["is_collapsed_corridor"] and adj_roi <= 0.45):
                 dead_weight_branches.append(entry)
 
         scored_branches.sort(key=lambda b: b["reward_per_point"])
@@ -606,7 +628,11 @@ class TreeEfficiencyEngine:
             assert sid is not None
             return main_a, sid
 
+        tree_cfg = TreeOptimizationConfig.from_settings(self.settings)
+
         def _protected_socket_ids() -> set[int]:
+            if tree_cfg.allow_drop_socketed_in_optimize:
+                return set()
             pat = self.manager.extract_patterns(session_id)
             return {int(j["node_id"]) for j in (pat.get("jewels") or []) if j.get("node_id")}
 
@@ -640,7 +666,57 @@ class TreeEfficiencyEngine:
                 + (f": {', '.join(dropped_names[:6])}" if dropped_names else "")
             )
 
-        # Phase 3: Iterative Live-PoB2 Budget Fill + 1-for-1 High-ROI Swaps (bounded by max_iterations)
+        # Phase 2.5: 2-Opt Bridge-Shortcut Rerouting (compress long forks / unlock starter notables!)
+        if tree_cfg.bridge_enabled:
+            main_alloc, start_id = _get_main_and_start()
+            rerouter = BridgeShortcutRerouter(tg, tree_cfg)
+            shortcuts = rerouter.find_shortcuts(
+                main_alloc, start_id, profile=profile, protected_ids=_protected_socket_ids()
+            )
+            for prop in shortcuts[:4]:
+                cur_s = self.manager.get(session_id)
+                pre_off = cur_s.scorecard.get("offence") or {}
+                pre_def = cur_s.scorecard.get("defence") or {}
+                pre_dps = max(float(pre_off.get("full_dps", 0) or 0), float(pre_off.get("combined_dps", 0) or 0))
+                pre_ehp = float(pre_def.get("total_ehp", 0) or 0)
+                pre_unspent = int((cur_s.scorecard.get("character") or {}).get("unspent_passive_points", 0) or 0)
+                if prop.net_point_delta > pre_unspent:
+                    continue
+                backup_xml = cur_s.xml
+                backup_sc = dict(cur_s.scorecard)
+                try:
+                    self.manager.patch(
+                        session_id,
+                        [
+                            {"op": "allocate_nodes", "nodes": prop.add_ids, "attribute_cycle": [profile.default_attribute]},
+                            {"op": "deallocate_nodes", "nodes": prop.remove_ids},
+                        ],
+                        return_mode="delta",
+                    )
+                    post_s = self.manager.get(session_id)
+                    post_off = post_s.scorecard.get("offence") or {}
+                    post_def = post_s.scorecard.get("defence") or {}
+                    post_dps = max(float(post_off.get("full_dps", 0) or 0), float(post_off.get("combined_dps", 0) or 0))
+                    post_ehp = float(post_def.get("total_ehp", 0) or 0)
+                    dps_chg = ((post_dps - pre_dps) / max(pre_dps, 1.0)) * 100.0
+                    ehp_chg = ((post_ehp - pre_ehp) / max(pre_ehp, 1.0)) * 100.0
+                    # Accept strict point compression without hurting DPS/EHP, OR +1 pt reroute with real gain!
+                    accept = (prop.net_point_delta < 0 and dps_chg >= -1.5 and ehp_chg >= -1.5) or (
+                        dps_chg * profile.w_dps + ehp_chg * profile.w_ehp > 1.5
+                    )
+                    if accept:
+                        actions_log.append(
+                            f"Phase 2.5 [2-OPT BRIDGE {prop.net_point_delta:+d}pts]: +{len(prop.add_ids)}/-{len(prop.remove_ids)} "
+                            f"(+{', '.join(prop.useful_bridge_notables) or 'shortcut'}, DPS {dps_chg:+.1f}%, EHP {ehp_chg:+.1f}%)"
+                        )
+                        break
+                    cur_s.xml = backup_xml
+                    cur_s.scorecard = backup_sc
+                except Exception:
+                    cur_s.xml = backup_xml
+                    cur_s.scorecard = backup_sc
+
+        # Phase 3: Iterative Live-PoB2 Budget Fill + k-for-m Knapsack Multi-Branch Swaps (bounded by max_iterations)
         for it in range(1, max(1, max_iterations) + 1):
             # Re-prune topology first so zero loops survive
             main_alloc, start_id = _get_main_and_start()
@@ -677,10 +753,13 @@ class TreeEfficiencyEngine:
             )
             novel_tested_total += n_novel
             prot_socks = _protected_socket_ids()
-            rem_branches = self._compute_removable_branches(main_alloc, start_id, protected_ids=prot_socks)
+            rem_branches = self._compute_removable_branches(
+                main_alloc, start_id, protected_ids=prot_socks, profile=profile
+            )
+            comfort_scorer = StarterComfortScorer(tg, start_id, tree_cfg)
             power = self._call_pob2_tree_power(
                 session_id,
-                remove_branches=rem_branches if unspent <= 1 else [],
+                remove_branches=rem_branches if unspent <= 2 else [],
                 add_branches=cands,
                 default_attribute=profile.default_attribute,
                 include_allocated_info=False,
@@ -703,9 +782,16 @@ class TreeEfficiencyEngine:
                     points=pts,
                     attr_hops=int(meta.get("attr_hops", 0)),
                 )
-                if rpp <= 0.20:
+                adj_roi = comfort_scorer.adjust_live_roi(
+                    node_id=tid,
+                    node_type=str(meta.get("node_type") or row.get("node_type") or ""),
+                    raw_roi=rpp,
+                    points=pts,
+                    mods=list(tg.nodes_by_id.get(tid, {}).get("mods") or []),
+                    dead_bridge_notables=int(meta.get("dead_bridge_notables", 0)),
+                )
+                if adj_roi <= 0.20:
                     continue
-                # Gentle UCB novelty bonus for untested notables (only among genuinely positive-ROI nodes!)
                 ucb = 0.25 / math.sqrt(1.0 + usage_by_notable.get(str(row["name"]).lower(), 0))
                 scored_adds.append(
                     {
@@ -716,7 +802,8 @@ class TreeEfficiencyEngine:
                         "dps_gain_pct": row["dps_gain_pct"],
                         "ehp_gain_pct": row["ehp_gain_pct"],
                         "reward_per_point": rpp,
-                        "rank_score": round(rpp + ucb, 3),
+                        "adjusted_roi": adj_roi,
+                        "rank_score": round(adj_roi + ucb, 3),
                         "is_novel": bool(meta.get("is_novel", True)),
                     }
                 )
@@ -741,15 +828,17 @@ class TreeEfficiencyEngine:
                     )
                     continue
 
-            # Mode B: Swap worst allocated non-bridge branch for strictly superior reachable candidate!
+            # Mode B: k-for-m Knapsack Multi-Branch Swap (can drop 1-2 low-ROI/dead-corridor branches -> add 1-4 compact clusters!)
             if not power.get("remove_results") or not scored_adds:
                 break
-            attr_by_tid = {int(b["target_id"]): int(b["attr_hops"]) for b in rem_branches}
+            bmeta_map = {(int(b["target_id"]), tuple(sorted(b["remove_ids"]))): b for b in rem_branches}
             alloc_scored: list[dict[str, Any]] = []
             for row in power.get("remove_results") or []:
                 tid = int(row["target_id"])
-                pts = max(1, int(row.get("marginal_points", 1)))
-                if str(row.get("node_type")) == "Jewel":
+                rem_ids = [int(x) for x in (row.get("remove_ids") or [tid])]
+                pts = max(1, int(row.get("marginal_points", len(rem_ids))))
+                bmeta = bmeta_map.get((tid, tuple(sorted(rem_ids))), {})
+                if str(row.get("node_type")) == "Jewel" and not tree_cfg.allow_drop_socketed_in_optimize:
                     continue
                 rpp = profile.score_live_pob2_delta(
                     dps_pct=float(row.get("dps_contrib_pct", 0.0)),
@@ -760,63 +849,67 @@ class TreeEfficiencyEngine:
                     ele_res_delta=float(row.get("ele_res_contrib", 0.0)),
                     chaos_res_delta=float(row.get("chaos_res_contrib", 0.0)),
                     points=pts,
-                    attr_hops=attr_by_tid.get(tid, 0),
+                    attr_hops=int(bmeta.get("attr_hops", 0)),
+                )
+                adj_roi = comfort_scorer.adjust_live_roi(
+                    node_id=tid,
+                    node_type=str(row.get("node_type") or bmeta.get("node_type") or ""),
+                    raw_roi=rpp,
+                    points=pts,
+                    mods=list(row.get("mods") or []),
+                    dead_bridge_notables=int(bmeta.get("dead_bridge_notables", 0)),
                 )
                 alloc_scored.append(
                     {
                         "node_id": tid,
-                        "name": row["name"],
+                        "name": str(bmeta.get("label") or row["name"]),
                         "marginal_points": pts,
-                        "remove_ids": row.get("remove_ids") or [tid],
+                        "remove_ids": rem_ids,
                         "reward_per_point": rpp,
+                        "adjusted_roi": adj_roi,
                     }
                 )
-            alloc_scored.sort(key=lambda x: x["reward_per_point"])
+            alloc_scored.sort(key=lambda x: x["adjusted_roi"])
             if not alloc_scored:
                 break
 
             swapped = False
-            for worst in alloc_scored[:3]:
-                avail_pts = unspent + int(worst["marginal_points"])
-                best_repl = next(
-                    (
-                        c for c in scored_adds
-                        if c["travel_points"] <= avail_pts
-                        and c["reward_per_point"] > worst["reward_per_point"] + min_swap_gain
-                    ),
-                    None,
-                )
-                if best_repl is None:
-                    continue
-                # Tentative swap with rollback guard
+            plan = KnapsackBranchSwapper(tree_cfg).find_best_swap(
+                alloc_branches=alloc_scored,
+                add_candidates=scored_adds,
+                unspent_points=unspent,
+                min_gain=max(min_swap_gain, tree_cfg.knapsack_min_total_gain),
+            )
+            if plan is not None:
                 backup_xml = cur_sess.xml
                 backup_sc = dict(cur_sess.scorecard)
                 try:
                     self.manager.patch(
                         session_id,
                         [
-                            {"op": "deallocate_nodes", "nodes": worst["remove_ids"]},
-                            {"op": "allocate_nodes", "nodes": best_repl["path_node_ids"], "attribute_cycle": [profile.default_attribute]},
+                            {"op": "deallocate_nodes", "nodes": plan["drop_ids"]},
+                            {"op": "allocate_nodes", "nodes": plan["add_ids"], "attribute_cycle": [profile.default_attribute]},
                         ],
                         return_mode="delta",
                     )
-                    # Prune any newly formed loops immediately
                     m2, s2 = _get_main_and_start()
                     pr2 = opt.prune_tree(m2, start=s2)
                     pdrop2 = sorted(set(pr2.get("dead_ends_removed") or []) | set(pr2.get("cycle_nodes_removed") or []))
                     if pdrop2:
                         self.manager.patch(session_id, [{"op": "deallocate_nodes", "nodes": pdrop2}], return_mode="delta")
-                    tried_drops.add(worst["node_id"])
-                    tried_adds.add(best_repl["node_id"])
-                    if best_repl["is_novel"]:
-                        novel_adopted.append(best_repl["name"])
+                    for d in plan["drops"]:
+                        tried_drops.add(int(d["node_id"]))
+                    for a in plan["adds"]:
+                        tried_adds.add(int(a["node_id"]))
+                        if a.get("is_novel"):
+                            novel_adopted.append(a["name"])
+                    drop_lbl = " + ".join(f"{d['name']}({d['marginal_points']}p)" for d in plan["drops"])
+                    add_lbl = " + ".join(f"{a['name']}({a['travel_points']}p)" for a in plan["adds"])
                     actions_log.append(
-                        f"Iter {it} [SWAP]: Dropped '{worst['name']}' ({worst['marginal_points']}pts, ROI={worst['reward_per_point']:.2f}/pt) "
-                        f"-> Added '{best_repl['name']}' ({best_repl['travel_points']}pts, ROI={best_repl['reward_per_point']:.2f}/pt, "
-                        f"DPS {best_repl['dps_gain_pct']:+.1f}%, EHP {best_repl['ehp_gain_pct']:+.1f}%)"
+                        f"Iter {it} [KNAPSACK {len(plan['drops'])}->{len(plan['adds'])}]: "
+                        f"Dropped [{drop_lbl}] -> Added [{add_lbl}] (net ROI +{plan['net_reward_gain']:.2f})"
                     )
                     swapped = True
-                    break
                 except Exception:
                     cur_sess.xml = backup_xml
                     cur_sess.scorecard = backup_sc

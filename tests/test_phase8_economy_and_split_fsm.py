@@ -16,11 +16,9 @@ from poe2_workbench.economy import (
     EconomyRepository,
     EconomyWeightsManager,
     ItemEconomyValuator,
-    Poe2ScoutProvider,
     PoeNinjaEconomyProvider,
     RateLimitGovernor,
     Trade2LiveProvider,
-    detect_affix_economy_tags,
 )
 from poe2_workbench.engine.gear_realism import GearRealismAuditor
 from poe2_workbench.hypotheses.dynamic_weights import DynamicBuildWeightProfile
@@ -505,7 +503,8 @@ def test_rare_time_decay_cache_and_anchor_market_multipliers(tmp_path: Path) -> 
     """Verify stale rare cache decays smoothly instead of dropping, and slot market multipliers scale unseen combos."""
     import sqlite3
     from datetime import datetime, timedelta, timezone
-    from poe2_workbench.economy import ItemEconomyValuator, RareMarketCalibrator, Trade2StatsCatalog
+
+    from poe2_workbench.economy import Trade2StatsCatalog
 
     db_path = tmp_path / "decay.db"
     _seed_minimal_db(db_path)

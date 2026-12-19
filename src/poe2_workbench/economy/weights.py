@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from poe2_workbench.config import load_project_settings
 from poe2_workbench.db.schema import WorkbenchDatabase
 
 
@@ -21,12 +22,16 @@ class EconomyWeightsManager:
         self,
         db_path: Path | None = None,
         weights_path: Path | None = None,
+        settings_path: Path | None = None,
     ) -> None:
         self.db_path = db_path
+        self._explicit_weights_path = weights_path is not None
         self.weights_path = weights_path or self.DEFAULT_YAML_PATH
+        self.settings_path = settings_path
         self._data: dict[str, Any] = self._load_yaml()
 
     def _load_yaml(self) -> dict[str, Any]:
+        loaded: dict[str, Any] = {}
         candidates = [self.weights_path]
         if not self.weights_path.is_absolute():
             repo_root = Path(__file__).resolve().parents[3]
@@ -35,8 +40,34 @@ class EconomyWeightsManager:
             if path.is_file():
                 raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
                 if isinstance(raw, dict):
-                    return raw
-        return self._fallback_defaults()
+                    loaded = dict(raw)
+                    break
+        if not loaded:
+            loaded = self._fallback_defaults()
+
+        # Overlay primary user-facing settings from root `settings.yaml` (single source of truth)
+        root_cfg = load_project_settings(self.settings_path)
+        if root_cfg:
+            # Respect explicit keys if a custom test YAML path was passed
+            if isinstance(root_cfg.get("stage_budgets"), dict) and (
+                not self._explicit_weights_path or "stage_budgets" not in loaded
+            ):
+                loaded["stage_budgets"] = dict(root_cfg["stage_budgets"])
+            league_cfg = root_cfg.get("league") or {}
+            if league_cfg.get("phase") and (not self._explicit_weights_path or "league_phase" not in loaded):
+                loaded["league_phase"] = str(league_cfg["phase"])
+            econ_cfg = root_cfg.get("economy_sync") or {}
+            if econ_cfg.get("price_weight_anchor_divines") is not None and (
+                not self._explicit_weights_path or "price_weight_anchor_divines" not in loaded
+            ):
+                loaded["price_weight_anchor_divines"] = float(econ_cfg["price_weight_anchor_divines"])
+            synth_cfg = root_cfg.get("synthesis") or {}
+            if synth_cfg.get("max_triad_concession") is not None:
+                tr = dict(loaded.get("tradeoff_rewards") or {})
+                if not self._explicit_weights_path or "max_triad_concession" not in tr:
+                    tr["max_triad_concession"] = float(synth_cfg["max_triad_concession"])
+                    loaded["tradeoff_rewards"] = tr
+        return loaded
 
     @staticmethod
     def _fallback_defaults() -> dict[str, Any]:

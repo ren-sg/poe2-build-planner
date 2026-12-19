@@ -3,13 +3,33 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+import yaml
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def load_project_settings(settings_path: Path | None = None) -> dict[str, Any]:
+    """Load root `settings.yaml` (user-facing control panel) with safe empty-dict fallback."""
+    target = settings_path or Path("settings.yaml")
+    candidates = [target]
+    if not target.is_absolute():
+        repo_root = Path(__file__).resolve().parents[2]
+        candidates.append(repo_root / target)
+    for p in candidates:
+        if p.is_file():
+            try:
+                raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+                if isinstance(raw, dict):
+                    return raw
+            except Exception:
+                return {}
+    return {}
+
+
 class Settings(BaseSettings):
-    """Workbench runtime configuration."""
+    """Workbench runtime configuration (secrets & local paths from `.env`, behavior from root `settings.yaml`)."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -17,11 +37,14 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    settings_yaml_path: Path = Field(default=Path("settings.yaml"))
+
     qdrant_url: str = Field(default="http://127.0.0.1:6333")
     qdrant_collection: str = Field(default="poe2_entities")
     qdrant_states_collection: str = Field(default="poe2_build_states")
     qdrant_repairs_collection: str = Field(default="poe2_repair_patterns")
     qdrant_gear_combos_collection: str = Field(default="poe2_gear_combos")
+    qdrant_synergies_collection: str = Field(default="poe2_synergies")
     sqlite_path: Path = Field(default=Path("data/poe2_workbench.db"))
 
     # Economy, pricing & Steam/Trade2 authentication (never logged)
@@ -54,6 +77,56 @@ class Settings(BaseSettings):
 
     pob2_worker_url: str = Field(default="http://127.0.0.1:7701")
     pob2_pool_size: int = Field(default=2)
+
+    def project_settings(self) -> dict[str, Any]:
+        """Return parsed root `settings.yaml` dict (freshly read so edits take effect immediately)."""
+        return load_project_settings(self.settings_yaml_path)
+
+    def synergy_policy(self) -> dict[str, Any]:
+        """Return compact synergy recall/revalidation/seeding policy from root `settings.yaml`."""
+        raw = self.project_settings().get("synergies") or {}
+        freshness = raw.get("freshness") or {}
+        seeding = raw.get("seeding") or {}
+        quota = raw.get("fresh_exploration_quota") or {}
+        return {
+            "enabled": bool(raw.get("enabled", True)),
+            "recall_mode": str(raw.get("recall_mode", "hints_only")),
+            "require_live_recheck": bool(raw.get("require_live_recheck", True)),
+            "auto_update_on_recheck": bool(raw.get("auto_update_on_recheck", True)),
+            "novelty_decay_alpha": float(raw.get("novelty_decay_alpha", 0.15)),
+            "fresh_exploration_quota": {
+                "min_graph_queries": int(quota.get("min_graph_queries", 1)),
+                "min_isolated_probes": int(quota.get("min_isolated_probes", 1)),
+                "min_novel_candidates": int(quota.get("min_novel_candidates", 2)),
+            },
+            "freshness": {
+                "max_age_days": int(freshness.get("max_age_days", 14)),
+                "stale_patch_penalty": float(freshness.get("stale_patch_penalty", 0.65)),
+                "price_drift_warn_pct": float(freshness.get("price_drift_warn_pct", 50.0)),
+                "degrade_ratio": float(freshness.get("degrade_ratio", 0.50)),
+            },
+            "seeding": {
+                "max_candidates_per_run": int(seeding.get("max_candidates_per_run", 24)),
+                "max_save_per_run": int(seeding.get("max_save_per_run", 10)),
+                "min_dps_gain_pct": float(seeding.get("min_dps_gain_pct", 10.0)),
+                "min_ehp_gain_pct": float(seeding.get("min_ehp_gain_pct", 12.0)),
+                "min_synergy_bonus_pct": float(seeding.get("min_synergy_bonus_pct", 5.0)),
+                "store_rejected_traps": bool(seeding.get("store_rejected_traps", True)),
+                "price_tier_caps_divines": dict(
+                    seeding.get("price_tier_caps_divines")
+                    or {"budget": 5.0, "comfort": 15.0, "endgame": 50.0, "chase": 150.0}
+                ),
+                "archetype_rigs": dict(
+                    seeding.get("archetype_rigs")
+                    or {
+                        "melee": ["melee_quarterstaff", "melee_2h_mace", "melee_1h_shield", "melee_spear"],
+                        "range": ["range_bow", "range_crossbow"],
+                        "caster": ["caster_elemental", "caster_chaos"],
+                        "summon": ["summon_minion", "summon_totem"],
+                    }
+                ),
+            },
+        }
 
 
 def get_settings() -> Settings:

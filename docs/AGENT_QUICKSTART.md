@@ -2,7 +2,7 @@
 
 Этот документ предназначен для **быстрого запуска AI-агента в новом чате** (Antigravity / MCP). Прочитав его, агент за 1 минуту понимает, как проверить среду, как опросить пользователя или разобрать готовое ТЗ, какие параметры передать в **State Machine (`BuildStateMachine`)**, как делать откаты на стадии и какой итоговый результат выдать.
 
-> Связанные документы: [README.md](../README.md) · [AGENTS.md](../AGENTS.md) · [BUILD_PIPELINE.md](./BUILD_PIPELINE.md) · [poe2-build-synthesis SKILL](../.agents/skills/poe2-build-synthesis/SKILL.md) · [poe2-price-sync SKILL](../.agents/skills/poe2-price-sync/SKILL.md)
+> Связанные документы: [README.md](../README.md) · [settings.yaml](../settings.yaml) · [SETTINGS_AND_PROMPTS.md](./SETTINGS_AND_PROMPTS.md) · [AGENTS.md](../AGENTS.md) · [BUILD_PIPELINE.md](./BUILD_PIPELINE.md) · [poe2-build-synthesis SKILL](../.agents/skills/poe2-build-synthesis/SKILL.md) · [poe2-synergy-seeding SKILL](../.agents/skills/poe2-synergy-seeding/SKILL.md) · [poe2-price-sync SKILL](../.agents/skills/poe2-price-sync/SKILL.md)
 
 ---
 
@@ -10,9 +10,9 @@
 
 Перед началом синтеза нового билда в новом чате агент выполняет **3 лёгких вызова** (без чтения сырых файлов в `vendor/`):
 
-1. `workbench_status()` (`poe2-mechanics`) — проверить актуальный коммит PoB2, кол-во сущностей, `unobtainable_uniques_count` и свободную RAM WSL2.
-2. `research_ledger(action="get_comfort_profile")` + `hypothesis_lab(action="list_modules")` — загрузить сохранённые веса триады, предпочтения комфорта и активные модули (`weapon_swap_combos` выключен по умолчанию!).
-3. `research_ledger(action="list", limit=10)` + `hypothesis_lab(action="economy_prices", limit=5)` — проверить верифицированные механики, актуальность цен уников (`poe2scout` + `poe.ninja`) и калибровку рыночных множителей для рарок (`rare_slot_market_multipliers`). *(Если пользователь просит «обнови цены» — сразу следуй `.agents/skills/poe2-price-sync/SKILL.md`.)*
+1. `workbench_status()` (`poe2-mechanics`) — проверить актуальный коммит PoB2, кол-во сущностей, `unobtainable_uniques_count`, активные правила из корневого `settings.yaml` (`stage_budgets`, `synergy_recall_mode`) и свободную RAM WSL2.
+2. `research_ledger(action="get_comfort_profile")` + `synergy_lab(action="query", ...)` (если `recall_mode != "off"`) — загрузить веса триады и посмотреть проверенные гипотезы/ловушки по архетипу как **подсказки (НЕ догму)**.
+3. `research_ledger(action="list", limit=10)` + `hypothesis_lab(action="economy_prices", limit=5)` — проверить актуальность цен уников (`poe2scout` + `poe.ninja`) и калибровку рыночных множителей для рарок (`rare_slot_market_multipliers`). *(Если пользователь просит «обнови цены» — следуй `.agents/skills/poe2-price-sync/SKILL.md`; если просит «прогрей Qdrant» — следуй `.agents/skills/poe2-synergy-seeding/SKILL.md`.)*
 
 *(Если Qdrant или сервисы не запущены — попросить пользователя выполнить `.\scripts\start_llama_embeddings.ps1` на Windows и `make up && uv run workbench doctor` в WSL2.)*
 
@@ -65,7 +65,7 @@
 | `min_ele_max_hit` / `target` | `16k` / `24k` | `20k` / `35k` | **`25k` / `45k`** | `HARD_FAIL` / шкала |
 | `require_chaos_res` / `min_chaos_res` | `False` (`0%`) | `False` (опц. `0–15%`) | **`True` (`>= 50%`)** | Настраивается (`HARD`/`SOFT`) |
 | `min_ele_res` | `75%` | `75%` | **`75%`** | `HARD_FAIL` |
-| `max_build_budget_divines` | **`10 Div`** | **`25 Div`** | **`150 Div`** | `HARD_FAIL` (редактируется в `economy_weights.yaml`) |
+| `max_build_budget_divines` | **`10 Div`** | **`25 Div`** | **`150 Div`** | `HARD_FAIL` (редактируется в `settings.yaml`) |
 | `max_single_item_divines` / `unique` | `2.5` / `2.5 Div` | `6.0` / `6.0 Div` | **`40` / `45 Div`** | `HARD_FAIL` (`ITEM_OVER_BUDGET` / `UNIQUE_OVER_BUDGET`) |
 | Запрещённые 2–3 аффикс джекпоты | `0` (2-mod и 3-mod) | `0` тройных (`+5+170%+50%`) | `0` mirror-tier | `HARD_FAIL` (`UNREALISTIC_AFFIX_COMBO`) |
 | `max_unique_items` | `2` | `3` | **`3`** | `HARD_FAIL` |
@@ -135,7 +135,7 @@ synthesize_build(
    - Подбирать уники через `hypothesis_lab(action="unique_candidates", only_obtainable=True, focus=...)` и проверять через `sweep_candidates(category="unique")` — **не больше `max_unique_items` (<= 3), 0 легаси-уников**.
    - **Обязательно** `build_session(action="audit_gear", stage=...)` (0 нарушений миррор-гира!).
 5. **BUFFS_CONFIG:**
-   - Настроить пассивные Spirit-баффы, дебаффы (Curse / Mark / Exposure) в пределах **1–4 активных кнопок** (один Weapon Set I, без свапа по умолчанию).
+   - Настроить пассивные Spirit-баффы, дебаффы (Curse / Mark / Exposure) в пределах **1–4 активных кнопок**.
    - Проверить `build_session(action="get_config", only_non_default=True)` — только честные боевые флаги.
 6. **EVALUATE ⇄ BACKTRACK:**
    - `compare_builds(session_ids=[...], triad_weights=..., include_audits=True, stage=...)`.

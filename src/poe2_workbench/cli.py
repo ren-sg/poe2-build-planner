@@ -627,3 +627,33 @@ def filter_compile_cmd(
         console.print(f"  - {wf}")
     for w in res.validation.warnings:
         console.print(f"[yellow]WARN: {w}[/yellow]")
+
+
+@app.command("synergies-stats")
+def synergies_stats_cmd() -> None:
+    """Show `poe2_synergies` Qdrant coverage by archetype/role/verdict/price_tier and active `settings.yaml` policy."""
+    from poe2_workbench.synergies import SynergyLab
+
+    cfg = get_settings()
+    lab = SynergyLab(cfg)
+    st = lab.stats()
+    pol = st.get("policy") or {}
+    seed = pol.get("seeding") or {}
+
+    t = Table(title=f"Qdrant Synergies ({st.get('collection')}) | League: {st.get('active_league')}")
+    t.add_column("Metric", style="bold")
+    t.add_column("Value")
+    t.add_row("Total points", str(st.get("total", 0)))
+    t.add_row("By archetype", str(st.get("by_archetype", {})))
+    t.add_row("By role", str(st.get("by_role", {})))
+    t.add_row("By verdict", str(st.get("by_verdict", {})))
+    t.add_row("By price tier", str(st.get("by_price_tier", {})))
+    t.add_row("By status", str(st.get("by_status", {})))
+    t.add_row("Stale commit count", str(st.get("stale_commit_count", 0)))
+    t.add_row(
+        "Policy (settings.yaml)",
+        f"recall_mode={pol.get('recall_mode')}, live_recheck={pol.get('require_live_recheck')}, "
+        f"auto_update={pol.get('auto_update_on_recheck')}, max_cand={seed.get('max_candidates_per_run')}, "
+        f"max_save={seed.get('max_save_per_run')}",
+    )
+    console.print(t)

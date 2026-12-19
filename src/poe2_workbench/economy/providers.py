@@ -14,6 +14,7 @@ from poe2_workbench.economy.models import CurrencyRates, UniquePriceEntry
 from poe2_workbench.economy.rate_limiter import RateLimitGovernor
 from poe2_workbench.economy.weights import EconomyWeightsManager
 
+
 def _unpack_entity_entry(entry: tuple[str, ...] | None, fallback_name: str, fallback_slot: str) -> tuple[str, str, str]:
     if entry and len(entry) >= 3:
         return str(entry[0]), str(entry[1]), str(entry[2])

@@ -365,6 +365,13 @@ class MechanicsService:
                 for r in con.execute("SELECT module_name FROM hypothesis_flags WHERE enabled = 1 ORDER BY module_name")
             ]
         _tot, avail, pct = WorkbenchDoctor.read_meminfo_gib()
+        proj = self.cfg.project_settings()
+        syn_pol = self.cfg.synergy_policy()
+        budgets = {
+            k: v.get("max_build_div")
+            for k, v in (proj.get("stage_budgets") or {}).items()
+            if isinstance(v, dict)
+        }
         return {
             "pob2_commit": meta.get("pob2_commit"),
             "pob2_tree_version": meta.get("pob2_tree_version"),
@@ -374,6 +381,13 @@ class MechanicsService:
             "stale_research_notes": stale_count,
             "pending_patch_note_alerts": pending_pn,
             "enabled_hypothesis_modules": enabled_mods,
+            "settings_yaml": {
+                "league": (proj.get("league") or {}).get("active", "auto"),
+                "stage_budgets_div": budgets,
+                "synergy_recall_mode": syn_pol.get("recall_mode", "hints_only"),
+                "require_live_recheck": syn_pol.get("require_live_recheck", True),
+                "seeding_max_save_per_run": (syn_pol.get("seeding") or {}).get("max_save_per_run", 10),
+            },
             "wsl2_ram_used_pct": round(pct, 1),
             "wsl2_ram_avail_gib": round(avail, 2),
         }

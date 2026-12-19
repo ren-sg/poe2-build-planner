@@ -57,7 +57,7 @@ stateDiagram-v2
 | **3. `PASSIVE_TREE`** | Стартовый черновик `PassiveTreeOptimizer` + **живой инструмент эффективности `TreeEfficiencyEngine` (`tree_efficiency` MCP)** с нативным LuaJIT `evaluate_tree_power` и динамическими весами `DynamicBuildWeightProfile` (ловит class-override ноды вроде Witch `Living Death`/миньоны, нулевые тотем/броня-ветки и минусовые нотаблы прямо в PoB2, с квотой 30% новых кандидатов и записью стратегий в Qdrant с novelty decay). | `dead_end_points == 0`, `redundant_cycle_points == 0`, `dead_weight_count == 0`, `off_archetype_count == 0`, `unspent <= 2`. |
 | **4a. `UNIQUE_GEAR`** | Подбор и экипировка доступных по бюджету механик-образующих уников **в первую очередь** (усиление связок скиллов, нестандартная защита, синергии DPS; низкий вес на базовые резисты). | `is_obtainable == True`, `uniques <= max_unique_items`, цена `<= max_unique_price_divines`. |
 | **4b. `RARE_GEAR`** | Заполнение оставшихся слотов реалистичными жёлтыми рарками (закрытие дыр по Ele Res ≥75%, мане, атрибутам, пулу и настраиваемому Chaos Res: опционально `0–20%` на comfort, `50%+` на endgame) + контроль 2–3 аффикс-комбинаций по `weightVal` и `config/economy_weights.yaml`. | `audit_gear != unrealistic_mirror`, **0 запрещённых 2–3 аффикс джекпотов**, бюджет `<= 10 / 25 / 150 Div`. |
-| **5. `BUFFS_CONFIG`** | Подключение Spirit-баффов (`Herald`, `Ghost Dance`, `Wind Dancer`, `Scavenged Plating`, `Time of Need`), дебаффов (`Curse`, `Mark`, `Exposure`) и только доказуемых боевых флагов `Configuration`. | `1–4` активные кнопки, `Spirit Unreserved >= 0`, без Weapon Swap II по умолчанию. |
+| **5. `BUFFS_CONFIG`** | Подключение Spirit-баффов (`Herald`, `Ghost Dance`, `Wind Dancer`, `Scavenged Plating`, `Time of Need`), дебаффов (`Curse`, `Mark`, `Exposure`) и только доказуемых боевых флагов `Configuration`. | `1–4` активные кнопки, `Spirit Unreserved >= 0`. |
 | **6. `EVALUATE`** | Полный прогон `WeightedBuildEvaluator`: `BuildComfortEvaluator` + `validate_skills` + `audit_gear` + `audit_tree` + проверка политики уников. | Расчёт `objective_rank = (-hard_fail_count, passed_all_targets, triad_score, full_dps)`. |
 
 ---
@@ -131,14 +131,15 @@ stateDiagram-v2
 
 ---
 
-## 6. Трёхколлекционная архитектура Qdrant (`QdrantKnowledgeStore`)
+## 6. Пятиколлекционная архитектура Qdrant (`QdrantKnowledgeStore` + `SynergyKnowledgeStore`)
 
 | Коллекция | Источник | Payload-индексы | Роль в пайплайне |
 |---|---|---|---|
 | `poe2_entities` | `EntityVectorIndexer` (SQLite `embed_eligible=1`) | `entity_type`, `slot`, `support_status`, `tags`, `league`, `is_obtainable` | Гибридный RU/EN поиск механик, скиллов, нотаблов и актуальных уников (`Recall@15 = 0.938`, ~15 мс). |
+| `poe2_synergies` | `SynergyLab` (тесты на стендах `BenchmarkRig` + перепроверка `revalidate` в реальных билдах) | `synergy_id`, `role`, `archetype`, `rig_name`, `price_tier`, `verdict`, `status`, `league`, `pob2_commit`, `cost_divines`, `synergy_bonus_pct` | Каталог проверенных **гипотез-связок** (`hints_only` в `settings.yaml`) и ловушек (`REJECTED`) с живым пересчётом цен, 4 флагами устаревания и замкнутым обновлением. |
 | `poe2_build_states` | `BuildStateMachine.FINALIZE` | `run_id`, `archetype`, `stage`, `stage_preset`, `class_name`, `passed_hard_gates`, `triad_score`, `full_dps` | Семантический кэш успешных состояний и чекпоинтов билдов для быстрого warm-start и сравнения. |
 | `poe2_repair_patterns` | Сид-паттерны + in-place автообучение при каждом успешном бэктреке FSM (`pob2_commit`, `usage_count`) | `deficit_kind`, `target_stage`, `archetype`, `source`, `tags` | Семантический советник для `StageRepairEngine` с защитой от «эхо-камеры удобных механик» (см. ниже). |
-| `poe2_gear_combos` | `GearComboExplorer`, `RareMarketCalibrator` & `ItemEconomyValuator` | `item_kind`, `slot`, `stage_preset`, `archetype`, `league`, `estimated_divines`, `price_weight`, `value_per_divine` | Семантический поиск **похожих** редких аффикс-комбинаций (калибровка цены при промахе SQLite) и память дешёвых high-ROI связок с novelty decay. |
+| `poe2_gear_combos` | `GearComboExplorer`, `RareMarketCalibrator`, `SynergyLab` & `ItemEconomyValuator` | `item_kind`, `slot`, `stage_preset`, `archetype`, `league`, `estimated_divines`, `price_weight`, `value_per_divine` | Семантический поиск **похожих** редких аффикс-комбинаций (калибровка цены при промахе SQLite) и память дешёвых high-ROI связок с novelty decay. |
 
 ### 6.1 Четырёхуровневый каскад оценки редких вещей (миллионы комбинаций + плавное затухание кэша)
 Чтобы оценивать любые из миллионов возможных жёлтых комбинаций за `< 1 ms` и не ломаться при устаревании кэша:

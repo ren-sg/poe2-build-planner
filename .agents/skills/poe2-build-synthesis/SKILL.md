@@ -26,7 +26,7 @@ description: >-
    - **Explicit brief** (user already specified class/skill/goals): map directly to `BuildTargets` + blueprint parameters, state defaults briefly, and begin synthesis immediately.
 
 ## Hard Guardrails & Weighted Targets (`BuildTargets`)
-- **Stage Guardrails & Economy Budgets (defaults, editable in `config/economy_weights.yaml`):**
+- **Stage Guardrails & Economy Budgets (defaults, editable in root `settings.yaml`):**
   - `budget`: `min_full_dps >= 150k` (target `500k`), `EHP >= 15k`, `Phys Max Hit >= 5.5k`, `max_unique_items <= 2`, **Budget `<= 10 Div`** (slot `<= 2.5 Div`, `0` expensive 2-mod combos), **Chaos Res optional (`0%`)**.
   - `comfort`: `min_full_dps >= 500k` (target `2M`), `EHP >= 20k`, `Phys Max Hit >= 7k`, `max_unique_items <= 3`, **Budget `<= 25 Div`** (slot `<= 6 Div`, **`0` triple-chase jackpots** like `+5 skills + 170% spell + 50% extra`), **Chaos Res optional (`0–20%`)**.
   - `endgame`: **`min_full_dps >= 1M` (target `5–6M+`)**, `EHP >= 25k` (target `50k`), `Phys Max Hit >= 8k` (target `14k`), `Ele Max Hit >= 25k`, `max_unique_items <= 3`, **Budget `<= 150 Div`** (slot `<= 40 Div`), **Chaos Res `>= 50%`**, `min_triad_score >= 78`.
@@ -39,9 +39,12 @@ description: >-
 - **Playability & Live-PoB2 Dynamic Tree Efficiency Invariants:**
   - Draft trees with `tree_plan(action="optimize", ...)` and ALWAYS finish with **`tree_efficiency(session_id=..., action="optimize")`** + **`tree_efficiency(action="audit")`** (`pob2-engine-mcp`), which derives dynamic weights from exact skill/gear/deficits, measures real live PoB2 `%ΔDPS / %ΔEHP` per branch (catching class-specific overrides like Witch Minion vs Sorceress ES nodes), prunes dead-weight/off-archetype branches, tests 30% novel candidates, and saves strategies to Qdrant with novelty decay.
   - Require **`dead_end_points == 0`**, **`redundant_cycle_points == 0`**, **`dead_weight_count == 0`**, **`off_archetype_count == 0`**, and **`unspent_passive_points <= 2`**.
-  - Boss-viable Mana (`mana_regen + mana_leech >= mana_cost_per_sec` or Blood Magic/Lifetap), `NetLifeRegen >= 0`, `AoE >= 1.4m`, `1–4` active buttons (single Weapon Set I unless `weapon_swap_combos` is enabled), `Spirit Unreserved >= 0`, all 17 Quest Rewards, honest `pinnacle_boss` Configuration.
+  - Boss-viable Mana (`mana_regen + mana_leech >= mana_cost_per_sec` or Blood Magic/Lifetap), `NetLifeRegen >= 0`, `AoE >= 1.4m`, `1–4` active buttons, `Spirit Unreserved >= 0`, all 17 Quest Rewards, honest `pinnacle_boss` Configuration.
 - **Red-Mod Honesty:** Check `audit_unsupported_mods` + `unparsed_mod_count`; tag any Custom Mod approximation `ESTIMATED`.
-- **Exploration Quota (Anti-Comfort-Trap 70/30 Rule):** Treat `research_ledger` & Qdrant memory as a *baseline to beat*, never a cookie-cutter template. Every new build MUST execute:
+- **Qdrant Synergies Are Hints, NEVER Dogma (`settings.yaml → synergies.recall_mode: hints_only`):**
+  - Optionally call `synergy_lab(action="query", ...)` during `CONCEPT` to see previously benchmarked combos and `REJECTED` traps.
+  - NEVER copy a recalled synergy blindly: re-test it inside the real PoB2 build session, benchmark it against fresh candidates outside Qdrant, and call **`synergy_lab(action="revalidate", ...)`** at the end to confirm, degrade (if weak/nerfed in native archetype), mark cross-archetype incompatibility, or supersede it if you found a better variant.
+- **Exploration Quota (Anti-Comfort-Trap 70/30 Rule):** Treat `poe2_synergies`, `research_ledger` & Qdrant memory as a *baseline to beat*, never a cookie-cutter template. Every new build MUST execute:
   1. ≥ 1 fresh `query_mechanics_graph` synergy search (including `PARTIAL` / red unsupported mods),
   2. ≥ 1 isolated `probe_mechanic` verifying a build-specific scaling/conversion/defense hypothesis,
   3. ≥ 2 novel/untested candidates in `sweep_candidates` (uniques, keystones, supports, or defense layers not used in prior builds).
@@ -69,7 +72,7 @@ Call `synthesize_build(...)` on `pob2-engine-mcp` (supports `warbringer_sunder_s
     - Verify `build_session(action="audit_gear", stage=...)` — **zero `UNREALISTIC_AFFIX_COMBO` or `ITEM_OVER_BUDGET` flags**.
     - Every synthesis iteration MUST perform ≥ 1 combo+price discovery pass (rewarding cheap high-ROI combos and allowing controlled Triad concessions up to `max_triad_concession` when compensated by major item cost savings, without looping).
 5. **BUFFS_CONFIG:**
-   - Add Spirit buffs & debuff kit (Curse/Mark/Exposure) on Weapon Set I (`1–4` active buttons) and verify honest combat flags via `build_session(action="get_config", only_non_default=True)`.
+   - Add Spirit buffs & debuff kit (Curse/Mark/Exposure) (`1–4` active buttons) and verify honest combat flags via `build_session(action="get_config", only_non_default=True)`.
 6. **EVALUATE ⇄ BACKTRACK Loop (Never Loop Infinitely):**
    - Run `compare_builds(session_ids=[...], triad_weights=..., include_audits=True, stage=...)`.
    - If ANY hard gate or weighted target fails, route back to the responsible stage:

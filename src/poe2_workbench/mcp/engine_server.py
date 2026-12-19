@@ -201,6 +201,70 @@ def tree_efficiency(
     )
 
 
+@mcp.tool()
+def synergy_lab(
+    action: str = "stats",
+    rig_name: str = "melee_quarterstaff",
+    archetype: str | None = None,
+    role: str | None = None,
+    title: str | None = None,
+    components: list[dict[str, Any]] | None = None,
+    candidates: list[dict[str, Any]] | None = None,
+    entries: list[dict[str, Any]] | None = None,
+    query: str | None = None,
+    synergy_id: str | None = None,
+    entities: list[str] | None = None,
+    unique_names: list[str] | None = None,
+    extra_cost_divines: float = 0.0,
+    decompose_components: bool = True,
+    custom_setup_ops: list[dict[str, Any]] | None = None,
+    extra_setup_ops: list[dict[str, Any]] | None = None,
+    max_candidates: int | None = None,
+    max_divines: float | None = None,
+    include_rejected: bool = True,
+    sync_to_ledger: bool = True,
+    observed_delta_dps_pct: float | None = None,
+    observed_delta_ehp_pct: float | None = None,
+    observed_cost_divines: float | None = None,
+    tested_archetype: str | None = None,
+    broken: bool = False,
+    superseded_by: str | None = None,
+    note: str = "",
+    limit: int = 8,
+) -> dict[str, Any]:
+    """Lightweight SynergyLab (`list_rigs`, `stats`, `probe_combo`, `sweep_pairs`, `commit`, `query`, `revalidate`): test PoE2 synergies on lightweight rigs, seed `poe2_synergies` Qdrant, recall non-binding hints with live price-drift & staleness flags, and update/degrade/supersede after real-build verification."""
+    return _service.synergy_lab(
+        action=action,
+        rig_name=rig_name,
+        archetype=archetype,
+        role=role,
+        title=title,
+        components=components,
+        candidates=candidates,
+        entries=entries,
+        query=query,
+        synergy_id=synergy_id,
+        entities=entities,
+        unique_names=unique_names,
+        extra_cost_divines=extra_cost_divines,
+        decompose_components=decompose_components,
+        custom_setup_ops=custom_setup_ops,
+        extra_setup_ops=extra_setup_ops,
+        max_candidates=max_candidates,
+        max_divines=max_divines,
+        include_rejected=include_rejected,
+        sync_to_ledger=sync_to_ledger,
+        observed_delta_dps_pct=observed_delta_dps_pct,
+        observed_delta_ehp_pct=observed_delta_ehp_pct,
+        observed_cost_divines=observed_cost_divines,
+        tested_archetype=tested_archetype,
+        broken=broken,
+        superseded_by=superseded_by,
+        note=note,
+        limit=limit,
+    )
+
+
 def main() -> None:
     """Run pob2-engine-mcp over stdio."""
     _ = Path.cwd()

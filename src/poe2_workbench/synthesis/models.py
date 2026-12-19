@@ -149,8 +149,45 @@ class BuildTargets(BaseModel):
                 "max_unique_price_divines": 45.0,
             },
         }
-        base = presets.get(st, presets["endgame"])
-        base.update(overrides)
+        base = dict(presets.get(st, presets["endgame"]))
+        from poe2_workbench.config import load_project_settings
+
+        root_cfg = load_project_settings()
+        if root_cfg:
+            bd = root_cfg.get("build_defaults") or {}
+            if isinstance(bd.get("triad_weights"), dict):
+                base["triad_weights"] = {k: float(v) for k, v in bd["triad_weights"].items()}
+            if bd.get("max_active_buttons") is not None:
+                base["max_active_buttons"] = int(bd["max_active_buttons"])
+            max_u = bd.get("max_unique_items")
+            if isinstance(max_u, dict) and st in max_u:
+                base["max_unique_items"] = int(max_u[st])
+            sb = (root_cfg.get("stage_budgets") or {}).get(st) or {}
+            if sb:
+                if sb.get("max_build_div") is not None:
+                    base["max_build_budget_divines"] = float(sb["max_build_div"])
+                if sb.get("max_single_item_div") is not None:
+                    base["max_single_item_divines"] = float(sb["max_single_item_div"])
+                if sb.get("max_unique_div") is not None:
+                    base["max_unique_price_divines"] = float(sb["max_unique_div"])
+                if sb.get("require_chaos_res") is not None:
+                    base["require_chaos_res"] = bool(sb["require_chaos_res"])
+                if sb.get("min_chaos_res") is not None:
+                    base["min_chaos_res"] = float(sb["min_chaos_res"])
+                if sb.get("target_chaos_res") is not None:
+                    base["target_chaos_res"] = float(sb["target_chaos_res"])
+            lg = root_cfg.get("league") or {}
+            if lg.get("active"):
+                base["league"] = str(lg["active"])
+            syn = root_cfg.get("synthesis") or {}
+            if syn.get("max_triad_concession") is not None:
+                base["max_triad_concession"] = float(syn["max_triad_concession"])
+            if syn.get("combo_search_passes_per_iter") is not None:
+                base["combo_search_passes_per_iter"] = int(syn["combo_search_passes_per_iter"])
+
+        for k, v in overrides.items():
+            if v is not None:
+                base[k] = v
         return cls(**base)
 
 

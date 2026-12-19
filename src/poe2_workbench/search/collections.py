@@ -339,6 +339,31 @@ class QdrantKnowledgeStore:
         else:
             status[combos_col] = "exists"
 
+        syn_col = self.settings.qdrant_synergies_collection
+        if syn_col not in existing and hasattr(client, "create_collection"):
+            client.create_collection(
+                collection_name=syn_col,
+                vectors_config=qm.VectorParams(size=dim, distance=qm.Distance.COSINE, on_disk=False),
+                hnsw_config=qm.HnswConfigDiff(m=16, ef_construct=128, on_disk=False),
+            )
+            for fname, fschema in (
+                ("synergy_id", qm.PayloadSchemaType.KEYWORD),
+                ("role", qm.PayloadSchemaType.KEYWORD),
+                ("archetype", qm.PayloadSchemaType.KEYWORD),
+                ("rig_name", qm.PayloadSchemaType.KEYWORD),
+                ("price_tier", qm.PayloadSchemaType.KEYWORD),
+                ("verdict", qm.PayloadSchemaType.KEYWORD),
+                ("status", qm.PayloadSchemaType.KEYWORD),
+                ("league", qm.PayloadSchemaType.KEYWORD),
+                ("pob2_commit", qm.PayloadSchemaType.KEYWORD),
+                ("cost_divines", qm.PayloadSchemaType.FLOAT),
+                ("synergy_bonus_pct", qm.PayloadSchemaType.FLOAT),
+            ):
+                client.create_payload_index(collection_name=syn_col, field_name=fname, field_schema=fschema)
+            status[syn_col] = "created"
+        else:
+            status[syn_col] = "exists"
+
         return status
 
     def seed_default_repair_patterns(self) -> int:

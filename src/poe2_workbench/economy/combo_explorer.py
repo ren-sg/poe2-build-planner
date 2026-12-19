@@ -303,7 +303,7 @@ class GearComboExplorer:
             return
         try:
             cid = hashlib.sha1(
-                f"{item_kind}:{slot}:{unique_name or '+'.join(sorted(affix_tags))}:{stage_preset}".encode("utf-8")
+                f"{item_kind}:{slot}:{unique_name or '+'.join(sorted(affix_tags))}:{stage_preset}".encode()
             ).hexdigest()[:12]
             val_per_div = (max(0.0, delta_dps_pct) + max(0.0, delta_ehp_pct)) / max(estimated_divines, 0.1)
             rec = GearComboRecord(

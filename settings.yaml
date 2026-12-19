@@ -1,0 +1,117 @@
+# settings.yaml — Главные настройки PoE2 First-Principles Workbench
+# Единая панель управления для BuildStateMachine, SynergyLab (Qdrant) и AI-агентов.
+# Секреты (POE2_TRADE_POESESSID) и локальные URL/пути остаются в .env.
+# Таблицы весов аффиксов, тиров уников и якорей Trade2 — в config/economy_weights.yaml и config/economy_anchors.yaml.
+
+league:
+  active: "Conquerors of Wraeclast"                # "auto" (определяется автоматически) или имя, напр. "Conquerors of Wraeclast"
+  phase: "mid_league"           # day1_3 | week1_2 | mid_league | late_league
+
+build_defaults:
+  stage: "comfort"              # budget | comfort | endgame
+  triad_weights:
+    dps: 0.35
+    defense: 0.35
+    comfort: 0.30
+  max_active_buttons: 4         # без учёта пассивных Spirit-баффов
+  max_unique_items:
+    budget: 2
+    comfort: 3
+    endgame: 3
+
+# Бюджеты стадий в Divine Orbs и политика Chaos Resistance (перенесено сюда как единый источник правды)
+stage_budgets:
+  budget:
+    max_build_div: 10.0
+    max_single_item_div: 2.5
+    max_unique_div: 2.5
+    max_expensive_2mod_combos: 0
+    max_expensive_3mod_combos: 0
+    require_chaos_res: false
+    min_chaos_res: 0.0
+    target_chaos_res: 0.0
+  comfort:
+    max_build_div: 25.0
+    max_single_item_div: 6.0
+    max_unique_div: 6.0
+    max_expensive_2mod_combos: 1
+    max_expensive_3mod_combos: 0
+    require_chaos_res: false
+    min_chaos_res: 0.0
+    target_chaos_res: 15.0
+  endgame:
+    max_build_div: 150.0
+    max_single_item_div: 40.0
+    max_unique_div: 45.0
+    max_expensive_2mod_combos: 2
+    max_expensive_3mod_combos: 1
+    require_chaos_res: true
+    min_chaos_res: 50.0
+    target_chaos_res: 60.0
+
+# Параметры циклов и откатов BuildStateMachine
+synthesis:
+  max_iterations: 12
+  max_backtracks_per_stage: 4
+  stagnation_limit: 3
+  combo_search_passes_per_iter: 1
+  max_triad_concession: 2.5     # макс. уступка Triad ради сильного удешевления предмета
+
+# Настройки Qdrant-связок (poe2_synergies), защиты от догм и полигона SynergyLab
+synergies:
+  enabled: true
+  # off        — игнорировать poe2_synergies (чистый first-principles)
+  # hints_only — использовать как гипотезы/подсказки, билд собирать самому с перепроверкой (рекомендуется)
+  # warm_start — брать свежую связку как стартовый черновик, но всё равно перепроверять и доразведывать
+  recall_mode: "hints_only"
+  require_live_recheck: true    # нельзя доверять связке из Qdrant без живого теста в текущей сессии PoB2
+  auto_update_on_recheck: true  # авто-обновление / понижение / дополнение Qdrant после проверки в билде
+  fresh_exploration_quota:      # правило 70/30: минимум новой разведки на каждый реальный билд
+    min_graph_queries: 1
+    min_isolated_probes: 1
+    min_novel_candidates: 2
+  novelty_decay_alpha: 0.15     # затухание приоритета часто используемых связок: 1 / (1 + alpha * usage_count)
+  freshness:
+    max_age_days: 14            # старше — пометка NEEDS_RECHECK
+    stale_patch_penalty: 0.65   # штраф ранга при смене коммита PoB2 (STALE_PATCH)
+    price_drift_warn_pct: 50.0  # если живая цена выросла > 50% — пометка PRICE_DRIFTED
+    degrade_ratio: 0.50         # если реальный эффект в родном архетипе < 50% от записанного — DEGRADED
+
+  # Автономные лимиты и ценовые корзины для прогрева Qdrant (SynergyLab)
+  seeding:
+    max_candidates_per_run: 24  # макс. гипотез/кандидатов за один заход прогрева
+    max_save_per_run: 10        # сколько лучших проверенных связок сохранять за заход
+    min_dps_gain_pct: 10.0      # порог анти-мусора по урону
+    min_ehp_gain_pct: 12.0      # порог анти-мусора по выживаемости / Phys Max Hit
+    min_synergy_bonus_pct: 5.0  # порог настоящей синергии: Δ(A+B) - (ΔA + ΔB) >= 5%
+    store_rejected_traps: true  # сохранять важные неработающие ловушки PoE2 1.0 с verdict=REJECTED
+    # Не режем дорогие связки жёстко: тестируем все ценовые тиры и маркируем ценовой корзиной
+    price_tier_caps_divines:
+      budget: 10.0
+      comfort: 25.0
+      endgame: 100.0
+      chase: 250.0
+    # Соответствие широких архетипов (для общих команд агенту) набору манекенов BenchmarkRig
+    archetype_rigs:
+      melee:
+        - melee_quarterstaff
+        - melee_2h_mace
+        - melee_1h_shield
+        - melee_spear
+      range:
+        - range_bow
+        - range_crossbow
+      caster:
+        - caster_elemental
+        - caster_chaos
+      summon:
+        - summon_minion
+        - summon_totem
+
+# Настройки синхронизации экономики
+economy_sync:
+  price_weight_anchor_divines: 100.0  # 100 Divine Orb = 100.0 price_weight (float)
+  cache_ttl_hours: 12
+  rare_anchor_ttl_days: 3
+  weights_file: "config/economy_weights.yaml"
+  anchors_file: "config/economy_anchors.yaml"

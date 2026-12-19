@@ -29,7 +29,7 @@ Follow this exact sequence to discover synergies while minimizing token usage an
    - Never dismiss a red mod because PoB2 outputs `0`; record its exact text and whether an `ESTIMATED` Custom Mod approximation is needed.
 
 5. **Tree Feasibility (Optional Early Check):**
-   - Call `tree_plan(action="steiner", start="<Class>", targets=[...])` or `tree_plan(action="weapon_set_split", ...)` to verify passive-point budget before investing in a build concept.
+   - Call `tree_plan(action="steiner", start="<Class>", targets=[...])` to verify passive-point budget before investing in a build concept.
 
 6. **Persist Verified Findings:**
    - Call `research_ledger(action="save", topic=..., entity_ids=[...], verdict="VERIFIED"|"ESTIMATED"|"REJECTED", summary=...)` with a compact (< 150 words) summary so future sessions reuse this work.

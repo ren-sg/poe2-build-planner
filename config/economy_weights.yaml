@@ -1,12 +1,8 @@
-# Editable PoE2 Economy Weights, Price Anchor, Stage Budgets & Rare 2-3 Affix Combo Rules
-# Changes here take effect immediately and sync into SQLite `economy_weights`.
+# Reference PoE2 Economy Tables: Currency Fallbacks, Unique Baseline Tiers, Rare Affix Weights & 2-3 Combo Rules
+# NOTE: Primary user settings (league, league_phase, stage_budgets 10/25/150 Div, Chaos Res policy,
+# price_weight anchor 100 Div = 100.0) live in the root `settings.yaml`!
+# Changes in both files sync automatically into SQLite `economy_weights`.
 
-# Continuous price_weight anchor: `anchor_divines` Divine Orbs = 100.0 weight (float/double).
-# Example: with anchor_divines = 100.0 -> 1 Div = 1.000, 25 Div = 25.000, 10 Chaos (~0.05 Div) = 0.050.
-price_weight_anchor_divines: 100.0
-
-# Active league phase multiplier (adjust % during league lifecycle)
-league_phase: mid_league
 league_phase_multipliers:
   day1_3: 1.45
   week1_2: 1.25
@@ -22,36 +18,6 @@ default_currency_rates_per_divine:
   Regal Orb: 260.0
   Vaal Orb: 90.0
   Mirror of Kalandra: 0.002
-
-# Stage Divine budgets and Chaos Resistance policy (fully editable)
-stage_budgets:
-  budget:
-    max_build_div: 10.0
-    max_single_item_div: 2.5
-    max_unique_div: 2.5
-    max_expensive_2mod_combos: 0
-    max_expensive_3mod_combos: 0
-    require_chaos_res: false
-    min_chaos_res: 0.0
-    target_chaos_res: 0.0
-  comfort:
-    max_build_div: 25.0
-    max_single_item_div: 6.0
-    max_unique_div: 6.0
-    max_expensive_2mod_combos: 1
-    max_expensive_3mod_combos: 0
-    require_chaos_res: false
-    min_chaos_res: 0.0
-    target_chaos_res: 15.0
-  endgame:
-    max_build_div: 150.0
-    max_single_item_div: 40.0
-    max_unique_div: 45.0
-    max_expensive_2mod_combos: 2
-    max_expensive_3mod_combos: 1
-    require_chaos_res: true
-    min_chaos_res: 50.0
-    target_chaos_res: 60.0
 
 # Unique baseline tiers (editable % weight of anchor_divines when live poe.ninja price is absent)
 # Live poe.ninja / poe2scout prices override estimates, while `always_chase_meta` enforces realistic floors.

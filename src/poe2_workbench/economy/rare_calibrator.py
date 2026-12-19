@@ -25,7 +25,6 @@ import httpx
 import yaml
 
 from poe2_workbench.config import Settings, get_settings
-from poe2_workbench.economy.models import CurrencyRates
 from poe2_workbench.economy.providers import Trade2LiveProvider
 from poe2_workbench.economy.store import EconomyRepository
 from poe2_workbench.search.collections import GearComboRecord, QdrantKnowledgeStore

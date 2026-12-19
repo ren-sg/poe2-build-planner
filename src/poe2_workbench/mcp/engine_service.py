@@ -264,3 +264,102 @@ class EngineService:
                 persist_strategy=persist_strategy,
             )
         return {"error": f"Unknown tree_efficiency action {action!r}. Use 'audit' or 'optimize'."}
+
+    def synergy_lab(
+        self,
+        *,
+        action: str = "stats",
+        rig_name: str = "melee_quarterstaff",
+        archetype: str | None = None,
+        role: str | None = None,
+        title: str | None = None,
+        components: list[dict[str, Any]] | None = None,
+        candidates: list[dict[str, Any]] | None = None,
+        entries: list[dict[str, Any]] | None = None,
+        query: str | None = None,
+        synergy_id: str | None = None,
+        entities: list[str] | None = None,
+        unique_names: list[str] | None = None,
+        extra_cost_divines: float = 0.0,
+        decompose_components: bool = True,
+        custom_setup_ops: list[dict[str, Any]] | None = None,
+        extra_setup_ops: list[dict[str, Any]] | None = None,
+        max_candidates: int | None = None,
+        max_divines: float | None = None,
+        include_rejected: bool = True,
+        sync_to_ledger: bool = True,
+        observed_delta_dps_pct: float | None = None,
+        observed_delta_ehp_pct: float | None = None,
+        observed_cost_divines: float | None = None,
+        tested_archetype: str | None = None,
+        broken: bool = False,
+        superseded_by: str | None = None,
+        note: str = "",
+        limit: int = 8,
+    ) -> dict[str, Any]:
+        """Lightweight synergy prober, Qdrant `poe2_synergies` seeder, non-binding hint recall, and closed-loop revalidator."""
+        from poe2_workbench.synergies import SynergyLab
+
+        needs_engine = action in {"probe_combo", "sweep_pairs"}
+        lab = SynergyLab(
+            self.cfg,
+            manager=self.get_manager() if needs_engine else None,
+            knowledge_store=self.get_knowledge_store(),
+        )
+        if action == "list_rigs":
+            return lab.list_rigs(archetype=archetype)
+        if action == "stats":
+            return lab.stats()
+        if action == "probe_combo":
+            return lab.probe_combo(
+                rig_name=rig_name,
+                title=title or "Unnamed Synergy",
+                components=components or [],
+                role=role or "offense_core",
+                archetype=archetype,
+                entities=entities,
+                unique_names=unique_names,
+                extra_cost_divines=extra_cost_divines,
+                decompose_components=decompose_components,
+                custom_setup_ops=custom_setup_ops,
+                extra_setup_ops=extra_setup_ops,
+            )
+        if action == "sweep_pairs":
+            return lab.sweep_pairs(
+                rig_name=rig_name,
+                candidates=candidates or [],
+                archetype=archetype,
+                custom_setup_ops=custom_setup_ops,
+                extra_setup_ops=extra_setup_ops,
+                max_candidates=max_candidates,
+            )
+        if action == "commit":
+            return lab.commit(entries or [], sync_to_ledger=sync_to_ledger)
+        if action == "query":
+            if not query:
+                return {"error": "Provide `query` for synergy_lab(action='query')."}
+            return lab.query(
+                query=query,
+                archetype=archetype,
+                rig_name=rig_name if rig_name != "melee_quarterstaff" else None,
+                role=role,
+                max_divines=max_divines,
+                include_rejected=include_rejected,
+                limit=limit,
+            )
+        if action == "revalidate":
+            if not synergy_id:
+                return {"error": "Provide `synergy_id` for synergy_lab(action='revalidate')."}
+            return lab.revalidate(
+                synergy_id=synergy_id,
+                observed_delta_dps_pct=observed_delta_dps_pct,
+                observed_delta_ehp_pct=observed_delta_ehp_pct,
+                observed_cost_divines=observed_cost_divines,
+                tested_archetype=tested_archetype or archetype,
+                broken=broken,
+                superseded_by=superseded_by,
+                note=note,
+            )
+        return {
+            "error": f"Unknown synergy_lab action {action!r}. Use list_rigs, stats, probe_combo, sweep_pairs, commit, query, or revalidate."
+        }

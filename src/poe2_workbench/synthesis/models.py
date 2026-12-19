@@ -71,6 +71,7 @@ class BuildTargets(BaseModel):
     live_trade_mode: str = Field(default="cache_only", description="off | cache_only | guarded_live")
     max_live_trade_queries: int = Field(default=3, ge=0, le=10)
     league: str = Field(default="auto")
+    defense_pool_mode: str = Field(default="auto_no_hybrid", description="auto_no_hybrid | pure_life | pure_es | hybrid")
     triad_weights: dict[str, float] = Field(
         default_factory=lambda: {"dps": 0.35, "defense": 0.35, "comfort": 0.30}
     )
@@ -184,6 +185,9 @@ class BuildTargets(BaseModel):
                 base["max_triad_concession"] = float(syn["max_triad_concession"])
             if syn.get("combo_search_passes_per_iter") is not None:
                 base["combo_search_passes_per_iter"] = int(syn["combo_search_passes_per_iter"])
+            dpol = root_cfg.get("defense_policy") or {}
+            if dpol.get("pool_mode"):
+                base["defense_pool_mode"] = str(dpol["pool_mode"])
 
         for k, v in overrides.items():
             if v is not None:

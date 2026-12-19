@@ -225,31 +225,85 @@ class DynamicBuildWeightProfile:
         else:
             excluded.add("critical")
 
-        # Defence layers: ONLY weight layers this build ACTUALLY invests in!
+        # Defence layers: respect root settings.yaml `defense_policy` (Pure Life vs Pure ES) + Diminishing Returns!
+        from poe2_workbench.config import get_settings
+
+        def _diminishing(val: float, cap_cfg: dict[str, Any], soft_m: float, hard_m: float) -> float:
+            soft = float(cap_cfg.get("soft_cap", 1e9))
+            hard = float(cap_cfg.get("hard_cap", 1e9))
+            if val >= hard:
+                return hard_m
+            if val >= soft:
+                return soft_m
+            return 1.0
+
+        dpol = get_settings().defense_policy()
+        dr_cfg = dpol.get("diminishing_returns") or {}
+        soft_m = float(dr_cfg.get("soft_mult", 0.45))
+        hard_m = float(dr_cfg.get("hard_mult", 0.12))
+        pool_mode = str(dpol.get("pool_mode", "auto_no_hybrid"))
+
+        evade_chance = float(dfn.get("evade_chance", 0.0) or 0.0)
+        es_regen = float(dfn.get("es_regen", 0.0) or 0.0)
+        uniques_blob = " ".join(str(u.get("name") or "") for u in (patterns.get("uniques") or [])).lower()
+        keystones_blob = " ".join(str(k) for k in (patterns.get("keystones") or [])).lower()
+        has_active_es_recovery = (
+            es_regen >= 80.0
+            or "essentia sanguis" in uniques_blob
+            or "soul tether" in uniques_blob
+            or "eternal youth" in keystones_blob
+            or "zealot's oath" in keystones_blob
+            or "chaos inoculation" in keystones_blob
+            or "ghost dance" in all_skill_names
+        )
+        is_ranged_or_caster = uses_spells or uses_minions or ("projectile" in skill_blob and "melee" not in skill_blob)
+
         pool_total = max(life + es, 1.0)
         es_share = es / pool_total
         life_share = life / pool_total
-        if es_share >= 0.25 or es >= 1000:
-            stat_weights["maximum energy shield"] = round(4.2 * es_share * w_ehp, 2)
-            stat_weights["energy shield from equipped"] = round(3.4 * es_share * w_ehp, 2)
-            stat_weights["energy shield recharge"] = round(2.2 * es_share * w_ehp, 2)
-            stat_weights["energy shield to your stun threshold"] = round(2.4 * es_share * w_ehp, 2)
-            stat_weights["energy shield to your ailment threshold"] = round(2.0 * es_share * w_ehp, 2)
+
+        if pool_mode == "pure_life":
+            resolved_pool = "pure_life"
+        elif pool_mode == "pure_es":
+            resolved_pool = "pure_es"
+        elif pool_mode == "hybrid":
+            resolved_pool = "hybrid"
+        else:
+            # auto_no_hybrid: melee defaults to Pure Life unless explicitly built around ES + active ES recovery
+            if es_share >= 0.65 and (has_active_es_recovery or is_ranged_or_caster):
+                resolved_pool = "pure_es"
+            elif is_ranged_or_caster and es_share >= 0.50:
+                resolved_pool = "pure_es"
+            else:
+                resolved_pool = "pure_life"
+
+        stage_key = "endgame" if target_full_dps >= 3_000_000 else ("comfort" if target_full_dps >= 1_000_000 else "budget")
+        life_dim = _diminishing(life, (dr_cfg.get("pure_life") or {}).get(stage_key, {}), soft_m, hard_m)
+        es_dim = _diminishing(es, (dr_cfg.get("pure_es") or {}).get(stage_key, {}), soft_m, hard_m)
+        ev_dim = _diminishing(evade_chance, dr_cfg.get("evade_chance_pct") or {}, soft_m, hard_m)
+        ar_dim = _diminishing(armour, dr_cfg.get("armour") or {}, soft_m, hard_m)
+
+        if resolved_pool == "pure_es" or (resolved_pool == "hybrid" and (es_share >= 0.25 or es >= 1000)):
+            stat_weights["maximum energy shield"] = round(4.2 * max(es_share, 0.5) * w_ehp * es_dim, 2)
+            stat_weights["energy shield from equipped"] = round(3.4 * max(es_share, 0.5) * w_ehp * es_dim, 2)
+            stat_weights["energy shield recharge"] = round(2.5 * w_ehp, 2)
+            stat_weights["energy shield to your stun threshold"] = round(2.4 * w_ehp, 2)
+            stat_weights["energy shield to your ailment threshold"] = round(2.0 * w_ehp, 2)
         else:
             excluded.add("energy shield")
 
-        if life_share >= 0.25 or life >= 2000:
-            stat_weights["maximum life"] = round(3.8 * max(life_share, 0.35) * w_ehp, 2)
-            stat_weights["life regeneration"] = round(2.2 * max(life_share, 0.3) * w_ehp, 2)
+        if resolved_pool == "pure_life" or (resolved_pool == "hybrid" and (life_share >= 0.25 or life >= 1800)):
+            stat_weights["maximum life"] = round(3.8 * max(life_share, 0.55) * w_ehp * life_dim, 2)
+            stat_weights["life regeneration"] = round(2.2 * max(life_share, 0.4) * w_ehp, 2)
 
         if armour >= 1500:
-            stat_weights["armour"] = round(3.0 * w_phys_mh, 2)
+            stat_weights["armour"] = round(3.0 * w_phys_mh * ar_dim, 2)
             stat_weights["physical damage reduction"] = round(3.4 * w_phys_mh, 2)
         else:
             excluded.add("armour")
 
         if evasion >= 1500:
-            stat_weights["evasion"] = round(3.0 * w_ehp, 2)
+            stat_weights["evasion"] = round(3.0 * w_ehp * ev_dim, 2)
             stat_weights["deflect"] = round(3.2 * w_ehp, 2)
         else:
             excluded.add("evasion")
@@ -258,6 +312,11 @@ class DynamicBuildWeightProfile:
             stat_weights["block chance"] = round(3.0 * w_ehp, 2)
         else:
             excluded.add("block")
+
+        rationale.append(
+            f"Defense policy: mode={pool_mode} -> {resolved_pool} "
+            f"(diminishing mults: life={life_dim:.2f}, es={es_dim:.2f}, ev={ev_dim:.2f}, ar={ar_dim:.2f})"
+        )
 
         if w_mana >= 0.3:
             stat_weights["mana regeneration"] = round(3.0 * w_mana, 2)

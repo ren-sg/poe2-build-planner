@@ -230,7 +230,12 @@ def test_state_machine_backtracks_and_converges(tmp_path: Path) -> None:
             ),
         ],
     )
-    targets = BuildTargets.for_stage("endgame", min_full_dps=1_000_000.0, target_full_dps=5_500_000.0)
+    targets = BuildTargets.for_stage(
+        "endgame",
+        min_full_dps=1_000_000.0,
+        target_full_dps=5_500_000.0,
+        defense_pool_mode="hybrid",
+    )
     fsm = BuildStateMachine(mgr, db_path=db_path, max_iterations=8)  # type: ignore[arg-type]
     res = fsm.run(bp, targets=targets, persist_to_db=True, persist_to_qdrant=False)
 

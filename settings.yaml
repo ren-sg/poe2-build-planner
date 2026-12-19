@@ -19,6 +19,34 @@ build_defaults:
     comfort: 3
     endgame: 3
 
+# Политика защиты: выбор ОДНОГО основного пула (Life или ES, без «неуправляемого гибрида»)
+# + баланс «Дерево <-> Гир» + кривая затухающей отдачи (Diminishing Returns)
+defense_policy:
+  # auto_no_hybrid — приоритет одного пула: Pure Life для melee без ES-сустейна; Pure ES для caster/range или при ES Leech/Recharge
+  # pure_life      — всегда чистый Life (ES только побочный остаток < 22% пула)
+  # pure_es        — всегда чистый ES (требует активный ES-сустейн или range/caster)
+  # hybrid         — разрешить гибрид Life + ES
+  pool_mode: "auto_no_hybrid"
+  hybrid_forbidden_es_share_range: [0.22, 0.72]  # ES в 22-72% от (Life+ES) без активного ES-сустейна -> UNCONTROLLED_HYBRID_POOL
+  require_es_recovery_for_melee_es: true         # melee на ES обязан иметь ES Leech / ES Regen / Eternal Youth / Ghost Dance
+  # Мягкое согласование баз гира с защитной механикой дерева (допускает компромисс по базе ради сильного уника/аффиксов)
+  allow_base_compromise_for_affixes: true
+  # Затухающая отдача (Diminishing Returns): 100% веса до soft_cap, soft_mult между soft и hard, hard_mult выше hard_cap
+  diminishing_returns:
+    soft_mult: 0.45
+    hard_mult: 0.12
+    evade_chance_pct: { soft_cap: 72.0, hard_cap: 84.0 }
+    armour:           { soft_cap: 15000.0, hard_cap: 28000.0 }
+    pure_life:
+      budget:  { soft_cap: 2200.0, hard_cap: 3000.0 }
+      comfort: { soft_cap: 2600.0, hard_cap: 3500.0 }
+      endgame: { soft_cap: 3400.0, hard_cap: 4500.0 }
+    pure_es:
+      budget:  { soft_cap: 4000.0, hard_cap: 6000.0 }
+      comfort: { soft_cap: 5500.0, hard_cap: 8000.0 }
+      endgame: { soft_cap: 8500.0, hard_cap: 12000.0 }
+    defense_tree_share: { soft_cap: 0.38, hard_cap: 0.48 }
+
 # Бюджеты стадий в Divine Orbs и политика Chaos Resistance (перенесено сюда как единый источник правды)
 stage_budgets:
   budget:

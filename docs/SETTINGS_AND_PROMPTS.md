@@ -28,6 +28,16 @@
 - `max_active_buttons`: максимум активных кнопок (`4`, пассивные Spirit-баффы не считаются).
 - `max_unique_items`: лимит слотов под уники на каждую стадию (`budget: 2`, `comfort: 3`, `endgame: 3`).
 
+### `defense_policy` (Life ИЛИ ES без неуправляемого гибрида + Diminishing Returns)
+- `pool_mode`:
+  - `"auto_no_hybrid"` *(дефолт)* — выбирать **один** основной пул: Pure Life для melee без ES-сустейна; Pure ES для caster/range или когда есть активное восстановление ES (`Essentia Sanguis`, `Eternal Youth`, `Zealot's Oath`, высокий ES Regen);
+  - `"pure_life"` — строго Pure Life (ES только побочный остаток `< 22%`);
+  - `"pure_es"` — строго Pure ES;
+  - `"hybrid"` — разрешить гибрид Life + ES.
+- `hybrid_forbidden_es_share_range` (`[0.22, 0.72]`): если ES попал в середину пула без активного ES-сустейна → диагноз `UNCONTROLLED_HYBRID_POOL`.
+- `allow_base_compromise_for_affixes` (`true`): придерживаться защитной механики билда по слотам гира, но допускать компромисс по базе ради сильного уника (напр. `Cloak of Flame`) или удачных аффиксов.
+- `diminishing_returns`: затухание веса новых вложений после `soft_cap` (`×0.45`) и `hard_cap` (`×0.12`) для `evade_chance_pct` (`72→84%`), `armour` (`15k→28k`), `pure_life`, `pure_es` и доли защитных нод дерева (`38→48%`).
+
 ### `stage_budgets` (единый источник правды для бюджетов и Chaos Res)
 - Задаёт для `budget` (`10 Div`), `comfort` (`25 Div`) и `endgame` (`150 Div`):
   - `max_build_div` — потолок стоимости всего билда;

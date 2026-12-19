@@ -283,3 +283,27 @@ def test_synergy_lab_probe_synergy_bonus_and_commit(tmp_path: Path) -> None:
     assert "poe2_gear_combos" in routed
     assert "poe2_repair_patterns" in routed
     assert "research_ledger" in routed
+
+
+def test_defense_policy_pure_life_and_diminishing_returns() -> None:
+    from poe2_workbench.hypotheses.dynamic_weights import DynamicBuildWeightProfile
+
+    cfg = Settings()
+    dpol = cfg.defense_policy()
+    assert dpol["pool_mode"] == "auto_no_hybrid"
+    assert dpol["diminishing_returns"]["evade_chance_pct"]["soft_cap"] == 72.0
+
+    # Melee attack build with hybrid ES (45%) and NO ES recovery -> auto_no_hybrid forces pure_life & excludes energy shield!
+    sc_low_ev = {
+        "character": {"class_name": "Huntress", "ascendancy_name": "Amazon", "main_skill": "Shadow Assault"},
+        "offence": {"full_dps": 200_000, "crit_chance": 45.0},
+        "defence": {"life": 2000, "energy_shield": 1600, "evasion": 5000, "evade_chance": 50.0, "armour": 0, "total_ehp": 18000, "phys_max_hit": 7000, "fire_res": 75, "cold_res": 75, "lightning_res": 75, "chaos_res": 0, "es_regen": 0},
+        "resources": {"mana_regen": 40, "mana_leech_rate": 60, "mana_cost_per_sec": 50, "req_dex": 150, "req_int": 110, "req_str": 80, "dex": 160, "int": 120, "str": 90},
+    }
+    p1 = DynamicBuildWeightProfile.from_build(sc_low_ev, {"skills": [{"active": "Shadow Assault", "supports": []}], "uniques": [], "keystones": []})
+    assert "energy shield" in p1.excluded_domains
+
+    # Same build with 85% Evade Chance (> hard_cap 84%) -> diminishing returns slashes evasion stat weight dramatically!
+    sc_high_ev = {**sc_low_ev, "defence": {**sc_low_ev["defence"], "evasion": 24000, "evade_chance": 85.0}}
+    p2 = DynamicBuildWeightProfile.from_build(sc_high_ev, {"skills": [{"active": "Shadow Assault", "supports": []}], "uniques": [], "keystones": []})
+    assert p2.stat_weights["evasion"] < p1.stat_weights["evasion"] * 0.25

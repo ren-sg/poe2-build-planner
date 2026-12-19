@@ -128,6 +128,41 @@ class Settings(BaseSettings):
             },
         }
 
+    def defense_policy(self) -> dict[str, Any]:
+        """Return pool_mode (Life vs ES, no uncontrolled hybrid) and diminishing-returns thresholds from settings.yaml."""
+        raw = self.project_settings().get("defense_policy") or {}
+        dr = raw.get("diminishing_returns") or {}
+        rng = raw.get("hybrid_forbidden_es_share_range") or [0.22, 0.72]
+        return {
+            "pool_mode": str(raw.get("pool_mode", "auto_no_hybrid")).strip().lower(),
+            "hybrid_forbidden_es_share_range": [float(rng[0]), float(rng[1])] if len(rng) == 2 else [0.22, 0.72],
+            "require_es_recovery_for_melee_es": bool(raw.get("require_es_recovery_for_melee_es", True)),
+            "allow_base_compromise_for_affixes": bool(raw.get("allow_base_compromise_for_affixes", True)),
+            "diminishing_returns": {
+                "soft_mult": float(dr.get("soft_mult", 0.45)),
+                "hard_mult": float(dr.get("hard_mult", 0.12)),
+                "evade_chance_pct": dict(dr.get("evade_chance_pct") or {"soft_cap": 72.0, "hard_cap": 84.0}),
+                "armour": dict(dr.get("armour") or {"soft_cap": 15000.0, "hard_cap": 28000.0}),
+                "pure_life": dict(
+                    dr.get("pure_life")
+                    or {
+                        "budget": {"soft_cap": 2200.0, "hard_cap": 3000.0},
+                        "comfort": {"soft_cap": 2600.0, "hard_cap": 3500.0},
+                        "endgame": {"soft_cap": 3400.0, "hard_cap": 4500.0},
+                    }
+                ),
+                "pure_es": dict(
+                    dr.get("pure_es")
+                    or {
+                        "budget": {"soft_cap": 4000.0, "hard_cap": 6000.0},
+                        "comfort": {"soft_cap": 5500.0, "hard_cap": 8000.0},
+                        "endgame": {"soft_cap": 8500.0, "hard_cap": 12000.0},
+                    }
+                ),
+                "defense_tree_share": dict(dr.get("defense_tree_share") or {"soft_cap": 0.38, "hard_cap": 0.48}),
+            },
+        }
+
 
 def get_settings() -> Settings:
     """Return a freshly loaded Settings instance."""

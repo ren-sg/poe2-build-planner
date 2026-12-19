@@ -351,6 +351,78 @@ class WeightedBuildEvaluator:
                 )
             )
 
+        # Life-Cost Sustain Check (catches Lifetap / Atalui's Bloodletting / Blood Magic self-drain suicide!)
+        life_cost_s = float(res.get("life_cost_per_sec", 0.0) or 0.0)
+        life_recov_s = max(0.0, float(dfn.get("life_regen", 0.0) or 0.0)) + max(0.0, float(dfn.get("life_leech_rate", 0.0) or 0.0))
+        if life_cost_s > 0.0 and life_recov_s < life_cost_s * 0.95:
+            diagnoses.append(
+                DiagnosisItem(
+                    code="LIFE_COST_UNSUSTAINABLE",
+                    severity=DiagnosisSeverity.HARD_FAIL,
+                    message=(
+                        f"Skill Life Cost ({life_cost_s:.1f}/s) exceeds Life Regen + Leech ({life_recov_s:.1f}/s) — "
+                        f"net {life_recov_s - life_cost_s:+.1f} Life/s self-drain! Drop Bloodletting/Lifetap or add real Life Leech/Regen."
+                    ),
+                    current_value=round(life_recov_s - life_cost_s, 1),
+                    target_value=0.0,
+                    deficit_ratio=min(1.0, (life_cost_s - life_recov_s) / max(life_cost_s, 1.0)),
+                    target_stage=BuildStage.SKILLS,
+                    repair_tag="life_cost_sustain",
+                )
+            )
+
+        # Defense Pool Policy Check (`settings.yaml -> defense_policy.pool_mode`: avoid uncontrolled Life+ES hybrid)
+        from poe2_workbench.config import get_settings
+
+        dpol = get_settings().defense_policy()
+        pool_mode = str(targets.defense_pool_mode or dpol.get("pool_mode", "auto_no_hybrid")).strip().lower()
+        if pool_mode != "hybrid":
+            life_v = float(dfn.get("life", 0.0) or 0.0)
+            es_v = float(dfn.get("energy_shield", 0.0) or 0.0)
+            es_share = es_v / max(life_v + es_v, 1.0)
+            lo_sh, hi_sh = dpol.get("hybrid_forbidden_es_share_range", [0.22, 0.72])
+            uniques_blob = " ".join(str(u.get("name") or "") for u in uniques_equipped).lower()
+            skills_blob = " ".join(str(s.get("active") or "") for s in (patterns.get("skills") or [])).lower()
+            ks_blob = " ".join(str(k) for k in (patterns.get("keystones") or [])).lower()
+            has_es_recov = (
+                float(dfn.get("es_regen", 0.0) or 0.0) >= 80.0
+                or "essentia sanguis" in uniques_blob
+                or "soul tether" in uniques_blob
+                or "eternal youth" in ks_blob
+                or "zealot's oath" in ks_blob
+                or "chaos inoculation" in ks_blob
+            )
+            if pool_mode == "pure_life" and es_share >= lo_sh:
+                diagnoses.append(
+                    DiagnosisItem(
+                        code="UNCONTROLLED_HYBRID_POOL",
+                        severity=DiagnosisSeverity.SOFT_TARGET,
+                        message=f"pool_mode='pure_life' but ES is {es_share*100:.0f}% of pool ({es_v:.0f} ES / {life_v:.0f} Life) — consolidate into Pure Life.",
+                        current_value=round(es_share * 100.0, 1),
+                        target_value=round(lo_sh * 100.0, 1),
+                        deficit_ratio=min(1.0, es_share),
+                        target_stage=BuildStage.PASSIVE_TREE,
+                        repair_tag="defense_pool_policy",
+                    )
+                )
+            elif pool_mode == "auto_no_hybrid" and lo_sh <= es_share <= hi_sh and not has_es_recov:
+                diagnoses.append(
+                    DiagnosisItem(
+                        code="UNCONTROLLED_HYBRID_POOL",
+                        severity=DiagnosisSeverity.SOFT_TARGET,
+                        message=(
+                            f"Uncontrolled Life+ES hybrid ({life_v:.0f} Life + {es_v:.0f} ES, ES={es_share*100:.0f}%) with no active ES recovery "
+                            f"(no ES Leech / Eternal Youth / ES Regen; Ghost Dance alone={('ghost dance' in skills_blob)}). "
+                            f"Commit to Pure Life or Pure ES with active recovery."
+                        ),
+                        current_value=round(es_share * 100.0, 1),
+                        target_value="Pure Life (<22% ES) or Pure ES (>72% ES + recovery)",
+                        deficit_ratio=0.5,
+                        target_stage=BuildStage.PASSIVE_TREE,
+                        repair_tag="defense_pool_policy",
+                    )
+                )
+
         if targets.require_realistic_gear and econ_audit.forbidden_combo_slots:
             top_fc = econ_audit.forbidden_combo_slots[0]
             diagnoses.append(

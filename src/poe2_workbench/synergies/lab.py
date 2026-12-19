@@ -261,14 +261,55 @@ class SynergyLab:
         }
 
     def list_rigs(self, archetype: str | None = None) -> dict[str, Any]:
+        self.catalog.reload()
         pol = self.settings.synergy_policy()
         rigs = [r.to_summary() for r in self.catalog.list_rigs(archetype=archetype)]
         return {
+            "rigs_dir": str(self.catalog.rigs_dir),
             "rigs": rigs,
-            "archetype_rigs": (pol.get("seeding") or {}).get("archetype_rigs", {}),
+            "archetype_rigs": self.catalog.archetype_rigs_map(),
             "seeding_limits": pol.get("seeding", {}),
             "recall_mode": pol.get("recall_mode", "hints_only"),
         }
+
+    def save_rig(self, rig_spec: dict[str, Any], *, validate_in_pob2: bool = True) -> dict[str, Any]:
+        """Validate a new BenchmarkRig live in PoB2 (optional) and save it into `config/rigs/<archetype>.yaml`."""
+        compiled = self.catalog.compile_spec(rig_spec)
+        validation_summary: dict[str, Any] = {"validated": False}
+        if validate_in_pob2:
+            if self._manager is None:
+                raise RuntimeError("SynergyLab requires a BuildSessionManager to validate a rig in PoB2.")
+            sess = self._manager.create(
+                name=f"rig_check_{compiled.name}",
+                level=compiled.level,
+                class_name=compiled.class_name,
+                ascendancy_name=compiled.ascendancy_name,
+                ops=compiled.setup_ops,
+            )
+            try:
+                vs = self._manager.validate_skills(sess.session_id)
+                sc = sess.scorecard
+                full_dps = float(sc["offence"]["full_dps"] or sc["offence"]["combined_dps"] or 0.0)
+                validation_summary = {
+                    "validated": True,
+                    "valid_skills": bool(vs.get("valid")),
+                    "skill_issues": vs.get("issues", []),
+                    "main_skill": sc["character"]["main_skill"],
+                    "baseline_full_dps": round(full_dps, 1),
+                    "baseline_ehp": round(float(sc["defence"]["total_ehp"] or 0.0), 1),
+                }
+                if not vs.get("valid") or full_dps <= 0.0:
+                    return {
+                        "saved": False,
+                        "error": "Rig failed live PoB2 validation (invalid skills or 0 DPS); fix weapon/skill/supports before saving.",
+                        "validation": validation_summary,
+                    }
+            finally:
+                self._manager.close_session(sess.session_id)
+
+        out = self.catalog.save_rig_spec(rig_spec)
+        out["validation"] = validation_summary
+        return out
 
     def probe_combo(
         self,

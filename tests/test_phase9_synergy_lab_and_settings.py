@@ -145,7 +145,7 @@ def test_root_settings_yaml_and_budget_inheritance() -> None:
     assert t_end.min_chaos_res == 50.0
 
 
-def test_benchmark_rig_catalog_covers_all_four_broad_archetypes() -> None:
+def test_benchmark_rig_catalog_covers_all_four_broad_archetypes(tmp_path: Path) -> None:
     cat = BenchmarkRigCatalog()
     for arch in ("melee", "range", "caster", "summon"):
         rigs = cat.list_rigs(archetype=arch)
@@ -153,6 +153,27 @@ def test_benchmark_rig_catalog_covers_all_four_broad_archetypes() -> None:
         for r in rigs:
             assert r.setup_ops
             assert r.main_skill
+            assert r.source_file.endswith(".yaml")
+
+    # Verify save_rig_spec writes modular per-archetype YAML cleanly without editing Python
+    iso_cat = BenchmarkRigCatalog(rigs_dir=tmp_path)
+    res = iso_cat.save_rig_spec(
+        {
+            "name": "melee_dual_claw",
+            "archetype": "melee",
+            "class_name": "Huntress",
+            "ascendancy_name": "Amazon",
+            "main_skill": "Shadow Assault",
+            "supports": ["Martial Tempo"],
+            "weapon_types": ["Claw"],
+            "damage_types": ["Physical"],
+            "gear_preset": "evasion",
+            "weapons": [{"slot": "Weapon 1", "base_name": "Honed Dagger", "mods": ["120% increased Physical Damage"]}],
+        }
+    )
+    assert res["saved"] is True
+    assert (tmp_path / "melee.yaml").is_file()
+    assert iso_cat.get("melee_dual_claw").main_skill == "Shadow Assault"
 
 
 def test_synergy_store_freshness_price_drift_and_closed_loop_revalidation() -> None:

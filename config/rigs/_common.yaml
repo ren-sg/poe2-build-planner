@@ -1,0 +1,33 @@
+# Shared defensive armour & jewellery templates for BenchmarkRigs (`config/rigs/*.yaml`).
+# Keeps each rig definition compact (~20-30 lines) without repeating 8 boilerplate slots.
+# Each rig selects one `gear_preset` (evasion | ev_es | armour | es) plus `attr_mods`.
+
+gear_presets:
+  evasion:
+    body_base: "Wyrmscale Coat"
+    body_mods: ["110% increased Evasion Rating", "+120 to maximum Life", "+35 to Dexterity", "+34% to Fire Resistance"]
+    helm_base: "Viper Cap"
+    helm_mods: ["110% increased Evasion Rating", "+95 to maximum Life", "+32% to Lightning Resistance"]
+    gloves_base: "Swift Bracers"
+    boots_base: "Sleek Boots"
+  ev_es:
+    body_base: "Assassin Garb"
+    body_mods: ["105% increased Evasion and Energy Shield", "+110 to maximum Life", "+60 to maximum Energy Shield", "+34% to Cold Resistance"]
+    helm_base: "Ancestral Tiara"
+    helm_mods: ["100% increased Energy Shield", "+85 to maximum Life", "+55 to maximum Energy Shield", "+32% to Lightning Resistance"]
+    gloves_base: "War Wraps"
+    boots_base: "Daggerfoot Shoes"
+  armour:
+    body_base: "Warlord Cuirass"
+    body_mods: ["110% increased Armour", "+130 to maximum Life", "+45 to Strength", "+34% to Cold Resistance"]
+    helm_base: "Wrapped Greathelm"
+    helm_mods: ["100% increased Armour", "+105 to maximum Life", "+35 to Strength", "+32% to Lightning Resistance"]
+    gloves_base: "Vaal Mitts"
+    boots_base: "Veteran Sabatons"
+  es:
+    body_base: "Zenith Vestments"
+    body_mods: ["105% increased Energy Shield", "+100 to maximum Life", "+70 to maximum Energy Shield", "+34% to Cold Resistance"]
+    helm_base: "Ancestral Tiara"
+    helm_mods: ["100% increased Energy Shield", "+85 to maximum Life", "+55 to maximum Energy Shield", "+32% to Lightning Resistance"]
+    gloves_base: "Vaal Gloves"
+    boots_base: "Wrapped Sandals"

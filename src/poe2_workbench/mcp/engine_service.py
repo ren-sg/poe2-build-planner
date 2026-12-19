@@ -295,12 +295,14 @@ class EngineService:
         broken: bool = False,
         superseded_by: str | None = None,
         note: str = "",
+        rig_spec: dict[str, Any] | None = None,
+        validate_in_pob2: bool = True,
         limit: int = 8,
     ) -> dict[str, Any]:
-        """Lightweight synergy prober, Qdrant `poe2_synergies` seeder, non-binding hint recall, and closed-loop revalidator."""
+        """Lightweight synergy prober, Qdrant `poe2_synergies` seeder, YAML rig registrar, hint recall, and revalidator."""
         from poe2_workbench.synergies import SynergyLab
 
-        needs_engine = action in {"probe_combo", "sweep_pairs"}
+        needs_engine = action in {"probe_combo", "sweep_pairs"} or (action == "save_rig" and validate_in_pob2)
         lab = SynergyLab(
             self.cfg,
             manager=self.get_manager() if needs_engine else None,
@@ -308,6 +310,10 @@ class EngineService:
         )
         if action == "list_rigs":
             return lab.list_rigs(archetype=archetype)
+        if action == "save_rig":
+            if not rig_spec:
+                return {"error": "Provide `rig_spec` dict for synergy_lab(action='save_rig')."}
+            return lab.save_rig(rig_spec, validate_in_pob2=validate_in_pob2)
         if action == "stats":
             return lab.stats()
         if action == "probe_combo":
@@ -361,5 +367,5 @@ class EngineService:
                 note=note,
             )
         return {
-            "error": f"Unknown synergy_lab action {action!r}. Use list_rigs, stats, probe_combo, sweep_pairs, commit, query, or revalidate."
+            "error": f"Unknown synergy_lab action {action!r}. Use list_rigs, save_rig, stats, probe_combo, sweep_pairs, commit, query, or revalidate."
         }

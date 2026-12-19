@@ -230,9 +230,11 @@ def synergy_lab(
     broken: bool = False,
     superseded_by: str | None = None,
     note: str = "",
+    rig_spec: dict[str, Any] | None = None,
+    validate_in_pob2: bool = True,
     limit: int = 8,
 ) -> dict[str, Any]:
-    """Lightweight SynergyLab (`list_rigs`, `stats`, `probe_combo`, `sweep_pairs`, `commit`, `query`, `revalidate`): test PoE2 synergies on lightweight rigs, seed `poe2_synergies` Qdrant, recall non-binding hints with live price-drift & staleness flags, and update/degrade/supersede after real-build verification."""
+    """Lightweight SynergyLab (`list_rigs`, `save_rig`, `stats`, `probe_combo`, `sweep_pairs`, `commit`, `query`, `revalidate`): test PoE2 synergies on modular YAML rigs (`config/rigs/*.yaml`), register new validated rigs without editing Python, seed `poe2_synergies` Qdrant, recall non-binding hints, and revalidate after real-build checks."""
     return _service.synergy_lab(
         action=action,
         rig_name=rig_name,
@@ -261,6 +263,8 @@ def synergy_lab(
         broken=broken,
         superseded_by=superseded_by,
         note=note,
+        rig_spec=rig_spec,
+        validate_in_pob2=validate_in_pob2,
         limit=limit,
     )
 

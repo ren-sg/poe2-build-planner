@@ -12,6 +12,7 @@
 | **[`.env`](../.env)** *(по шаблону `.env.example`)* | **Секреты и локальная среда:** `POE2_TRADE_POESESSID` (сессия Steam для Trade2), `TRADE2_LIVE_MODE`, URL Qdrant/эмбеддингов, пути к папкам Windows PoB2 и PoE2. Не коммитится в git. | При первичной настройке или обновлении истёкшей сессии Steam. |
 | **[`config/economy_weights.yaml`](../config/economy_weights.yaml)** | **Справочник экономики:** множители фаз лиги, оффлайн-курсы валют, тиры базовых цен уников (`always_chase_meta` / `meta_high` / `comfort_mid`), веса редких аффиксов (`0..100`), правила 2–3 аффикс-комбинаций, награды за дешёвые находки (`tradeoff_rewards`). | Если хочешь подкрутить вес конкретных аффиксов, добавить уник в `always_chase_meta` или поменять правила джекпотов. |
 | **[`config/economy_anchors.yaml`](../config/economy_anchors.yaml)** | **Якоря живой калибровки рарок через GGG Trade2 API:** 26 эталонных запросов по слотам (`melee_2h`, `melee_1h`, `quarterstaff`, `spear`, `bow`, `caster_weapon`, `amulet`, `boots`, `armour`, `ring`, `gloves`, `shield`) и период обновления `refresh_hours`. | Если нужно добавить новый эталонный слот или подправить пороги `pdps/edps` под мету лиги. |
+| **[`config/rigs/*.yaml`](../config/rigs/melee.yaml)** (`_common.yaml`, `melee.yaml`, `range.yaml`, `caster.yaml`, `summon.yaml`) | **Модульные манекены (`BenchmarkRig`) для `SynergyLab`:** компактные (~25 строк) YAML-стенды по архетипам для быстрого тестирования связок без правки Python-кода. | Агент сам добавляет сюда недостающий стенд через `synergy_lab(action="save_rig")` во время прогрева Qdrant. |
 
 ---
 
@@ -60,7 +61,7 @@
   - `min_dps_gain_pct` (`10`), `min_ehp_gain_pct` (`12`), `min_synergy_bonus_pct` (`5`) — анти-мусорный порог;
   - `store_rejected_traps` (`true`) — сохранять важные неработающие ловушки PoE2 1.0 с `verdict=REJECTED`;
   - `price_tier_caps_divines` (`budget: 5`, `comfort: 15`, `endgame: 50`, `chase: 150`) — маркировка всех ценовых тиров **без** искусственного отсечения дорогих связок;
-  - `archetype_rigs` — какие манекены гонять на общую команду по архетипу (`melee`, `range`, `caster`, `summon`).
+  - `rigs_dir: "config/rigs"` — папка с модульными YAML-манекенами по архетипам (`melee.yaml`, `range.yaml`, `caster.yaml`, `summon.yaml`); агенты авто-подгружают их и могут добавлять недостающие через `synergy_lab(action="save_rig")` без правки Python-кода.
 
 ### `economy_sync`
 - `price_weight_anchor_divines` (`100.0`): якорь непрерывного веса цены (`100 Div = 100.0`).

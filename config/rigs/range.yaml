@@ -1,0 +1,47 @@
+# Range BenchmarkRigs for SynergyLab (auto-discovered by BenchmarkRigCatalog).
+
+archetype: range
+rigs:
+  - name: range_bow
+    description: "Ranger Bow + Quiver EV/Projectile rig (Lightning Arrow)"
+    class_name: Ranger
+    ascendancy_name: Deadeye
+    level: 88
+    main_skill: Lightning Arrow
+    supports: ["Martial Tempo", "Primal Armament", "Elemental Focus", "Lightning Infusion"]
+    weapon_types: ["Bow", "Quiver"]
+    damage_types: ["Physical", "Lightning", "Elemental"]
+    gear_preset: evasion
+    attr_mods: ["+40 to Dexterity", "+25 to Intelligence"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Zealot Bow"
+        item_name: "Rig Bow"
+        quality: 20
+        sockets: 2
+        runes: ["Greater Iron Rune", "Greater Iron Rune"]
+        mods: ["135% increased Physical Damage", "Adds 22 to 48 Physical Damage", "14% increased Attack Speed", "+2.2% to Critical Hit Chance"]
+      - slot: "Weapon 2"
+        base_name: "Volant Quiver"
+        item_name: "Rig Quiver"
+        mods: ["+85 to maximum Life", "Adds 12 to 26 Lightning Damage to Attacks", "12% increased Attack Speed", "+25% to Critical Damage Bonus"]
+
+  - name: range_crossbow
+    description: "Mercenary Crossbow Armour/EV projectile rig (Explosive Shot)"
+    class_name: Mercenary
+    ascendancy_name: Witchhunter
+    level: 88
+    main_skill: Explosive Shot
+    supports: ["Martial Tempo", "Primal Armament", "Elemental Focus", "Fire Infusion"]
+    weapon_types: ["Crossbow"]
+    damage_types: ["Physical", "Fire", "Elemental"]
+    gear_preset: armour
+    attr_mods: ["+35 to Strength", "+35 to Dexterity"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Twin Crossbow"
+        item_name: "Rig Crossbow"
+        quality: 20
+        sockets: 2
+        runes: ["Greater Iron Rune", "Greater Iron Rune"]
+        mods: ["135% increased Physical Damage", "Adds 26 to 54 Physical Damage", "14% increased Attack Speed"]

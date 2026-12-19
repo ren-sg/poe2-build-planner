@@ -1,0 +1,49 @@
+# Summon BenchmarkRigs for SynergyLab (auto-discovered by BenchmarkRigCatalog).
+
+archetype: summon
+rigs:
+  - name: summon_minion
+    description: "Witch Sceptre + Focus ES/Spirit minion rig (Skeletal Arsonist)"
+    class_name: Witch
+    ascendancy_name: Infernalist
+    level: 88
+    main_skill: Skeletal Arsonist
+    supports: ["Martial Tempo", "Fire Infusion", "Scattershot", "Feeding Frenzy"]
+    weapon_types: ["Sceptre", "Focus"]
+    damage_types: ["Fire", "Minion"]
+    gear_preset: es
+    attr_mods: ["+40 to Intelligence", "+25 to Strength"]
+    extra_body_mods: ["+45 to Spirit"]
+    extra_helm_mods: ["+2 to Level of all Minion Skills"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Shrine Sceptre"
+        item_name: "Rig Minion Sceptre"
+        quality: 20
+        mods: ["+3 to Level of all Minion Skills", "40% increased Spirit", "Allies in your Presence deal 45% increased Damage"]
+      - slot: "Weapon 2"
+        base_name: "Wreath Focus"
+        item_name: "Rig Minion Focus"
+        quality: 20
+        sockets: 1
+        mods: ["95% increased Energy Shield", "+85 to maximum Life", "+30% to Cold Resistance"]
+
+  - name: summon_totem
+    description: "Warrior 2H Mace Armour/Life melee totem rig (Ancestral Warrior Totem)"
+    class_name: Warrior
+    ascendancy_name: Warbringer
+    level: 88
+    main_skill: Ancestral Warrior Totem
+    supports: ["Sunder", "Brutality", "Martial Tempo", "Heavy Swing"]
+    weapon_types: ["Two Hand Mace"]
+    damage_types: ["Physical", "Totem"]
+    gear_preset: armour
+    attr_mods: ["+45 to Strength", "+25 to Dexterity"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Zealot Greathammer"
+        item_name: "Rig Totem Mace"
+        quality: 20
+        sockets: 2
+        runes: ["Greater Iron Rune", "Greater Iron Rune"]
+        mods: ["130% increased Physical Damage", "Adds 34 to 68 Physical Damage", "+4 to Level of all Melee Skills"]

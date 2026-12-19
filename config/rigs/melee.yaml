@@ -1,0 +1,150 @@
+# Melee BenchmarkRigs for SynergyLab (auto-discovered by BenchmarkRigCatalog).
+# Agents may append new melee rigs via `synergy_lab(action="save_rig", ...)` when seeding uncovered weapons/classes.
+
+archetype: melee
+rigs:
+  - name: melee_quarterstaff
+    description: "Monk Quarterstaff EV/ES fast elemental/crit melee rig (Ice Strike)"
+    class_name: Monk
+    ascendancy_name: Invoker
+    level: 88
+    main_skill: Ice Strike
+    supports: ["Martial Tempo", "Primal Armament", "Close Combat", "Elemental Focus"]
+    weapon_types: ["Quarterstaff"]
+    damage_types: ["Physical", "Cold", "Elemental"]
+    gear_preset: ev_es
+    attr_mods: ["+25 to Dexterity", "+25 to Intelligence"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Sinister Quarterstaff"
+        item_name: "Rig Quarterstaff"
+        quality: 20
+        sockets: 2
+        runes: ["Greater Iron Rune", "Greater Iron Rune"]
+        mods: ["135% increased Physical Damage", "Adds 28 to 54 Physical Damage", "15% increased Attack Speed", "+2.4% to Critical Hit Chance"]
+
+  - name: melee_2h_mace
+    description: "Warrior 2H Mace Armour/Life physical slam/bleed rig (Sunder)"
+    class_name: Warrior
+    ascendancy_name: Warbringer
+    level: 88
+    main_skill: Sunder
+    supports: ["Brutality", "Heavy Swing", "Fist of War", "Martial Tempo"]
+    weapon_types: ["Two Hand Mace"]
+    damage_types: ["Physical", "Bleed"]
+    gear_preset: armour
+    attr_mods: ["+40 to Strength", "+25 to Dexterity"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Zealot Greathammer"
+        item_name: "Rig 2H Mace"
+        quality: 20
+        sockets: 2
+        runes: ["Greater Iron Rune", "Greater Iron Rune"]
+        mods: ["135% increased Physical Damage", "Adds 36 to 72 Physical Damage", "14% increased Attack Speed", "+3 to Level of all Melee Skills"]
+
+  - name: melee_1h_shield
+    description: "Warrior 1H Mace + Tower Shield Armour/Block rig (Rolling Slam)"
+    class_name: Warrior
+    ascendancy_name: Titan
+    level: 88
+    main_skill: Rolling Slam
+    supports: ["Brutality", "Heavy Swing", "Martial Tempo", "Close Combat"]
+    weapon_types: ["One Hand Mace", "Shield"]
+    damage_types: ["Physical"]
+    gear_preset: armour
+    attr_mods: ["+35 to Strength", "+25 to Dexterity"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Warpick"
+        item_name: "Rig 1H Mace"
+        quality: 20
+        sockets: 1
+        runes: ["Greater Iron Rune"]
+        mods: ["130% increased Physical Damage", "Adds 22 to 44 Physical Damage", "15% increased Attack Speed"]
+      - slot: "Weapon 2"
+        base_name: "Vaal Tower Shield"
+        item_name: "Rig Tower Shield"
+        quality: 20
+        sockets: 1
+        mods: ["105% increased Armour", "+110 to maximum Life", "22% increased Block chance", "+30% to Fire Resistance"]
+
+  - name: melee_spear
+    description: "Huntress Spear + Buckler EV/Crit/Elemental melee-hybrid rig (Lightning Spear)"
+    class_name: Huntress
+    ascendancy_name: Amazon
+    level: 88
+    main_skill: Lightning Spear
+    supports: ["Martial Tempo", "Primal Armament", "Elemental Focus", "Lightning Infusion"]
+    weapon_types: ["Spear", "Shield"]
+    damage_types: ["Physical", "Lightning", "Elemental"]
+    gear_preset: evasion
+    attr_mods: ["+35 to Dexterity", "+25 to Strength"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "War Spear"
+        item_name: "Rig Spear"
+        quality: 20
+        sockets: 1
+        runes: ["Greater Iron Rune"]
+        mods: ["130% increased Physical Damage", "Adds 20 to 46 Physical Damage", "15% increased Attack Speed", "+2.2% to Critical Hit Chance"]
+      - slot: "Weapon 2"
+        base_name: "Spikeward Buckler"
+        item_name: "Rig Buckler"
+        quality: 20
+        sockets: 1
+        mods: ["100% increased Evasion Rating", "+95 to maximum Life", "+30% to Cold Resistance"]
+
+  - name: melee_dual_sword
+    description: "Huntress Amazon Dual-Wield 1H Swords EV/Accuracy/Crit melee rig (Charged Slash)"
+    class_name: Huntress
+    ascendancy_name: Amazon
+    level: 88
+    main_skill: Charged Slash
+    supports: ["Martial Tempo", "Close Combat", "Primal Armament", "Elemental Focus"]
+    weapon_types: ["One Hand Sword"]
+    damage_types: ["Physical", "Lightning", "Elemental"]
+    gear_preset: evasion
+    attr_mods: ["+40 to Dexterity", "+30 to Strength"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Messer"
+        item_name: "Rig Dual Sword MH"
+        quality: 20
+        sockets: 1
+        runes: ["Greater Iron Rune"]
+        mods: ["135% increased Physical Damage", "Adds 22 to 46 Physical Damage", "15% increased Attack Speed", "+320 to Accuracy Rating"]
+      - slot: "Weapon 2"
+        base_name: "Messer"
+        item_name: "Rig Dual Sword OH"
+        quality: 20
+        sockets: 1
+        runes: ["Greater Iron Rune"]
+        mods: ["135% increased Physical Damage", "Adds 22 to 46 Physical Damage", "15% increased Attack Speed", "+320 to Accuracy Rating"]
+
+  - name: melee_dual_dagger
+    description: "Huntress Amazon Dual-Wield Daggers 15% Base Crit EV/Chaos/Phys rig (Shadow Assault)"
+    class_name: Huntress
+    ascendancy_name: Amazon
+    level: 88
+    main_skill: Shadow Assault
+    supports: ["Martial Tempo", "Close Combat", "Heavy Swing", "Supercritical"]
+    weapon_types: ["Dagger"]
+    damage_types: ["Physical", "Chaos", "Poison"]
+    gear_preset: evasion
+    attr_mods: ["+40 to Dexterity", "+30 to Intelligence"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Honed Dagger"
+        item_name: "Rig Dual Dagger MH"
+        quality: 20
+        sockets: 1
+        runes: ["Greater Iron Rune"]
+        mods: ["135% increased Physical Damage", "Adds 18 to 38 Physical Damage", "15% increased Attack Speed", "+320 to Accuracy Rating"]
+      - slot: "Weapon 2"
+        base_name: "Honed Dagger"
+        item_name: "Rig Dual Dagger OH"
+        quality: 20
+        sockets: 1
+        runes: ["Greater Iron Rune"]
+        mods: ["135% increased Physical Damage", "Adds 18 to 38 Physical Damage", "15% increased Attack Speed", "+320 to Accuracy Rating"]

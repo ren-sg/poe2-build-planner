@@ -91,24 +91,9 @@ synergies:
       comfort: 25.0
       endgame: 100.0
       chase: 250.0
-    # Соответствие широких архетипов (для общих команд агенту) набору манекенов BenchmarkRig
-    archetype_rigs:
-      melee:
-        - melee_quarterstaff
-        - melee_2h_mace
-        - melee_1h_shield
-        - melee_spear
-        - melee_dual_sword
-        - melee_dual_dagger
-      range:
-        - range_bow
-        - range_crossbow
-      caster:
-        - caster_elemental
-        - caster_chaos
-      summon:
-        - summon_minion
-        - summon_totem
+    # Папка с модульными YAML-манекенами по архетипам (melee.yaml, range.yaml, caster.yaml, summon.yaml).
+    # Новые манекены агенты добавляют через `synergy_lab(action="save_rig")`, не раздувая Python-код.
+    rigs_dir: "config/rigs"
 
 # Настройки синхронизации экономики
 economy_sync:

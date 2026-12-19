@@ -27,6 +27,17 @@ This workflow discovers, benchmarks, prices, and stores **reusable PoE2 mechanic
   - Active limits from `settings.yaml`: `max_candidates_per_run`, `max_save_per_run`, `price_tier_caps_divines` (`budget`, `comfort`, `endgame`, `chase`), `store_rejected_traps`.
   - **Do NOT artificially cut off expensive synergies (e.g. `<= 3 Div`)** — test across ALL tiers (`budget`, `comfort`, `endgame`, `chase`) and let `SynergyLab` tag each entry with its live `price_tier` and `value_per_divine`.
 
+### 1.5. Auto-Add Missing Benchmark Rig (Zero Code Edits!)
+- **NEVER edit Python (`rigs.py`) or Lua (`patcher.lua`) files during seeding or build synthesis!**
+- Rigs live in modular YAML files under `config/rigs/<archetype>.yaml` (`melee.yaml`, `range.yaml`, `caster.yaml`, `summon.yaml`), sharing armour presets from `config/rigs/_common.yaml`.
+- If the user asks to seed Qdrant for a weapon/ascendancy/playstyle not yet covered by `list_rigs` (e.g., Dual Claws, 2H Axe, Talisman, Blood Mage), **automatically register a new reusable rig** via:
+  ```text
+  synergy_lab(action="save_rig", rig_spec={...}, validate_in_pob2=True)
+  ```
+  - Always verify real PoE2 1.0 base names & active skill names in SQLite first (`search_entities`).
+  - `validate_in_pob2=True` checks `validate_skills=True` and `Full DPS > 0` live in PoB2 before appending the compact ~25-line entry into `config/rigs/<archetype>.yaml`.
+  - Mention any newly added rig in your final summary report!
+
 ### 2. Discover Candidate Hypotheses (First-Principles, Zero Raw Vendor Reads)
 Pick 1–2 rigs from `archetype_rigs` for the requested broad archetype (e.g., for `melee`: `melee_quarterstaff`, `melee_2h_mace`, `melee_1h_shield`, `melee_spear`):
 - Call `query_mechanics_graph(action="synergies", concepts=[...], include_unsupported=True)` to surface cross-entity chains (`CONVERTS_TO`, `GENERATES -> CONSUMES`, `SCALES_WITH`, defensive layers).

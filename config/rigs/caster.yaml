@@ -1,0 +1,53 @@
+# Caster BenchmarkRigs for SynergyLab (auto-discovered by BenchmarkRigCatalog).
+
+archetype: caster
+rigs:
+  - name: caster_elemental
+    description: "Sorceress Wand + Focus ES/Mana elemental spell rig (Spark)"
+    class_name: Sorceress
+    ascendancy_name: Stormweaver
+    level: 88
+    main_skill: Spark
+    supports: ["Arcane Tempo", "Controlled Destruction", "Lightning Infusion", "Inspiration"]
+    weapon_types: ["Wand", "Focus"]
+    damage_types: ["Lightning", "Elemental"]
+    gear_preset: es
+    attr_mods: ["+40 to Intelligence", "+20 to Dexterity"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Volatile Wand"
+        item_name: "Rig Caster Wand"
+        quality: 20
+        sockets: 1
+        mods: ["+3 to Level of all Spell Skills", "85% increased Spell Damage", "16% increased Cast Speed", "+95 to maximum Mana"]
+      - slot: "Weapon 2"
+        base_name: "Wreath Focus"
+        item_name: "Rig Focus"
+        quality: 20
+        sockets: 1
+        mods: ["95% increased Energy Shield", "65% increased Spell Damage", "+75 to maximum Mana", "+30% to Cold Resistance"]
+
+  - name: caster_chaos
+    description: "Witch Wand + Focus ES chaos spell/DoT rig (Essence Drain)"
+    class_name: Witch
+    ascendancy_name: Lich
+    level: 88
+    main_skill: Essence Drain
+    supports: ["Swift Affliction", "Arcane Tempo", "Chaotic Freeze", "Inspiration"]
+    weapon_types: ["Wand", "Focus"]
+    damage_types: ["Chaos"]
+    gear_preset: es
+    attr_mods: ["+40 to Intelligence", "+20 to Dexterity"]
+    weapons:
+      - slot: "Weapon 1"
+        base_name: "Withered Wand"
+        item_name: "Rig Chaos Wand"
+        quality: 20
+        sockets: 1
+        mods: ["+3 to Level of all Chaos Spell Skills", "85% increased Spell Damage", "15% increased Cast Speed", "+90 to maximum Mana"]
+      - slot: "Weapon 2"
+        base_name: "Wreath Focus"
+        item_name: "Rig Chaos Focus"
+        quality: 20
+        sockets: 1
+        mods: ["95% increased Energy Shield", "65% increased Spell Damage", "+75 to maximum Mana", "+30% to Cold Resistance"]

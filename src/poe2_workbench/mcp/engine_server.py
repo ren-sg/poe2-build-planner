@@ -61,14 +61,15 @@ def build_session(
     sections: list[str] | None = None,
     stage: str = "comfort",
     include_allocated_ids: bool = False,
+    notes: str | None = None,
 ) -> dict[str, Any]:
-    """Manage stateful PoB2 build sessions: create, load, clone, get_config, list_quest_rewards, validate_skills, extract_patterns, audit_gear, export, list, or close."""
+    """Manage stateful PoB2 build sessions: create, load, clone, get_config, list_quest_rewards, validate_skills, extract_patterns, audit_gear, set_notes, export, list, or close."""
     return _service.build_session(
         action=action, session_id=session_id, name=name, level=level, class_name=class_name,
         ascendancy_name=ascendancy_name, ops=ops, xml_or_code=xml_or_code,
         to_windows_pob2=to_windows_pob2, filename=filename, include_share_code=include_share_code,
         save_local_xml=save_local_xml, only_shown=only_shown, only_non_default=only_non_default,
-        sections=sections, stage=stage, include_allocated_ids=include_allocated_ids,
+        sections=sections, stage=stage, include_allocated_ids=include_allocated_ids, notes=notes,
     )
 
 

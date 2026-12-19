@@ -140,11 +140,12 @@ synthesize_build(
 6. **EVALUATE ⇄ BACKTRACK:**
    - `compare_builds(session_ids=[...], triad_weights=..., include_audits=True, stage=...)`.
    - Если провален любой инвариант или целевой порог (DPS / EHP / Max Hit / Res / Mana / Attributes / Tree / Skills) — **вернуться на ответственную стадию**, исправить и переоценить (см. таблицу маршрутизации в [BUILD_PIPELINE.md](./BUILD_PIPELINE.md)).
-7. **FINALIZE & EXPORT:**
+7. **FINALIZE, PoB2 NOTES & EXPORT:**
    - Протестировать **2–3 альтернативных main-скилла** (DPS vs AoE/комфорт).
-   - `build_session(action="export", to_windows_pob2=True)` → сохранить в `builds/YYYY-MM-DD/<Имя>/` и Windows PoB2.
+   - **Обязательно заполнить вкладку `Notes` в PoB2** (`build_session(action="export", ..., notes=...)` или `set_notes`): итоги, ключевые механики, приоритет статов/гира/камней, план левелинга `1 lvl → переход в билд` и альтернативы скиллов.
+   - `build_session(action="export", to_windows_pob2=True, notes=...)` → сохранить в `builds/YYYY-MM-DD/<Имя>/` и Windows PoB2.
    - Опционально: `filter_manager(action="draft_from_build", ..., compile_after_draft=True, export_to_poe2=True)`.
-   - Зафиксировать ключевые выводы в `research_ledger(action="save", ...)`.
+   - Зафиксировать ключевые выводы в `research_ledger(action="save", ...)` и обновить использованные Qdrant-связки через `synergy_lab(action="revalidate", ...)`.
 
 ---
 

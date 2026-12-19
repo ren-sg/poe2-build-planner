@@ -421,7 +421,10 @@ class BuildSessionManager:
         builds_root: Path = Path("builds"),
         write_scorecard_json: bool = True,
         save_local_xml: bool = False,
+        notes: str | None = None,
     ) -> dict[str, Any]:
+        if notes is not None:
+            self.patch(session_id, [{"op": "set_notes", "text": notes, "append": False}], return_mode="delta")
         sess = self.get(session_id)
         stem = sanitize_build_slug((filename or sess.name).removesuffix(".xml"))
         safe_name = f"{stem}.xml"

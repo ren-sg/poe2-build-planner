@@ -39,7 +39,7 @@ description: >-
 - **Playability & Live-PoB2 Dynamic Tree Efficiency Invariants:**
   - Draft trees with `tree_plan(action="optimize", ...)` and ALWAYS finish with **`tree_efficiency(session_id=..., action="optimize")`** + **`tree_efficiency(action="audit")`** (`pob2-engine-mcp`), which derives dynamic weights from exact skill/gear/deficits, measures real live PoB2 `%ΔDPS / %ΔEHP` per branch (catching class-specific overrides like Witch Minion vs Sorceress ES nodes), prunes dead-weight/off-archetype branches, tests 30% novel candidates, and saves strategies to Qdrant with novelty decay.
   - Require **`dead_end_points == 0`**, **`redundant_cycle_points == 0`**, **`dead_weight_count == 0`**, **`off_archetype_count == 0`**, and **`unspent_passive_points <= 2`**.
-  - Boss-viable Mana (`mana_regen + mana_leech >= mana_cost_per_sec` or Blood Magic/Lifetap), `NetLifeRegen >= 0`, `AoE >= 1.4m`, `1–4` active buttons, `Spirit Unreserved >= 0`, all 17 Quest Rewards, honest `pinnacle_boss` Configuration.
+  - Boss-viable Mana & Life-Cost sustain (`mana_regen + mana_leech >= mana_cost_per_sec`; if `life_cost_per_sec > 0` via Lifetap / `Atalui's Bloodletting`, require `life_regen + life_leech >= life_cost_per_sec`), `NetLifeRegen >= 0`, `AoE >= 1.4m`, `1–4` active buttons, `Spirit Unreserved >= 0`, all 17 Quest Rewards, and **strictly honest `pinnacle_boss` Configuration** (verify every ticked flag like `useRage` / `multiplierRage` / `conditionEnemyBlinded` has a real source in skills, items, or tree!).
 - **Red-Mod Honesty:** Check `audit_unsupported_mods` + `unparsed_mod_count`; tag any Custom Mod approximation `ESTIMATED`.
 - **Qdrant Synergies Are Hints, NEVER Dogma (`settings.yaml → synergies.recall_mode: hints_only`):**
   - Optionally call `synergy_lab(action="query", ...)` during `CONCEPT` to see previously benchmarked combos and `REJECTED` traps.
@@ -82,7 +82,12 @@ Call `synthesize_build(...)` on `pob2-engine-mcp` (supports `warbringer_sunder_s
      - `UNREALISTIC_AFFIX_COMBO` / `ITEM_OVER_BUDGET` / `ELE_RES` / `CHAOS_RES` / `MANA` / `UNREALISTIC_GEAR` / weapon DPS / EHP / Phys Max Hit → **`RARE_GEAR`** (with passive tree compensation via `rank_node_combos`)
      - `SPIRIT_DEFICIT` / `NEGATIVE_LIFE_REGEN` / `TOO_MANY_BUTTONS` / debuff kit → **`BUFFS_CONFIG`**
    - Revert any mutation that worsens hard fails or crashes Triad score (greedy checkpoint guard). Stop once converged or after hitting the retry budget (`max_iterations` / `stagnation_limit`), restoring the globally best snapshot.
-7. **FINALIZE & DELIVER:**
+7. **FINALIZE, POPULATE PoB2 NOTES & DELIVER:**
    - Benchmark **2–3 alternative main attack skill gems** (DPS vs AoE/comfort).
-   - Present: **Card of Metrics**, **Defense Architecture + EHP Caveats**, **FSM Transition / Backtracking Table**, **3-Stage Progression Curve**, **Alternative Main Skills & Tree/Unique Swaps**, **Red-Mod Audit**, and **What Was Discovered Fresh (new probes/candidates tested & rejected hypotheses)**.
-   - Export via `build_session(action="export", session_id=..., to_windows_pob2=True)` (`builds/YYYY-MM-DD/<slug>/` + Windows PoB2 XML) and optionally compile matching NeverSink `.filter` via `poe2-filter-overlay`.
+   - **ALWAYS populate the PoB2 `Notes` tab before/during export** (`build_session(action="set_notes", session_id=..., notes=...)` or `build_session(action="export", ..., notes=...)`, using PoB2 color tags like `^xFFCC00...^7`):
+     - Итоги билда (стадия, бюджет в Div, метрики на `pinnacle_boss`),
+     - Ключевые механики, синергии, красные моды и оговорки EHP,
+     - Приоритет статов по слотам и порядок поиска/покупки гира и камней,
+     - Гайд по левелингу (`lvl 1 → акты → ранние карты → переход в билд`) и доступные альтернативные скиллы по уровням.
+   - Present: **Card of Metrics**, **Defense Architecture + EHP Caveats**, **FSM Transition / Backtracking Table**, **3-Stage Progression Curve**, **Leveling 1 → Comfort Guide + Gear/Gem Priority**, **Alternative Main Skills & Tree/Unique Swaps**, **Red-Mod Audit**, and **What Was Discovered Fresh (new probes/candidates tested & rejected hypotheses)**.
+   - Export via `build_session(action="export", session_id=..., to_windows_pob2=True, notes=...)` (`builds/YYYY-MM-DD/<slug>/` + Windows PoB2 XML) and optionally compile matching NeverSink `.filter` via `poe2-filter-overlay`.

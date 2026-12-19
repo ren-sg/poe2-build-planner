@@ -88,6 +88,7 @@ class EngineService:
         sections: list[str] | None = None,
         stage: str = "comfort",
         include_allocated_ids: bool = False,
+        notes: str | None = None,
     ) -> dict[str, Any]:
         mgr = self.get_manager()
         if action == "create":
@@ -130,7 +131,12 @@ class EngineService:
             return mgr.export(
                 session_id, to_windows_pob2=to_windows_pob2, filename=filename,
                 include_share_code=include_share_code, save_local_xml=save_local_xml,
+                notes=notes,
             )
+        if action == "set_notes":
+            if not session_id or notes is None:
+                return {"error": "Provide `session_id` and `notes` for action='set_notes'"}
+            return mgr.patch(session_id, [{"op": "set_notes", "text": notes, "append": False}], return_mode="delta")
         if action == "list":
             return {
                 "sessions": [

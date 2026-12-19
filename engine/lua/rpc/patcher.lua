@@ -532,6 +532,27 @@ function M.createPatcher(ctx)
 					if cfgSet then cfgSet.customModsList = { { title = "Default", enabled = true, text = merged } } end
 					configChanged = true
 				end
+
+			elseif kind == "set_notes" then
+				local rawTxt = tostring(op.text or op.notes or "")
+				if build.notesTab and build.notesTab.controls and build.notesTab.controls.edit then
+					local editCtrl = build.notesTab.controls.edit
+					local finalTxt = rawTxt
+					if op.append == true then
+						local existing = tostring(editCtrl.buf or "")
+						if existing ~= "" and rawTxt ~= "" then
+							finalTxt = existing .. "\n\n" .. rawTxt
+						elseif existing ~= "" then
+							finalTxt = existing
+						end
+					end
+					if editCtrl.SetText then
+						editCtrl:SetText(finalTxt)
+					else
+						editCtrl.buf = finalTxt
+					end
+					build.notesTab.lastContent = finalTxt
+				end
 			end
 		end
 

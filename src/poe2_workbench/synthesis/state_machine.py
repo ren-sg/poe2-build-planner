@@ -349,6 +349,11 @@ class BuildStateMachine:
         )
 
         benchmark_cmp = self._compare_benchmark(blueprint, final_eval)
+        pob2_notes = self._format_pob2_notes(blueprint, eff_targets, final_status, final_eval)
+        try:
+            self.manager.patch(sid, [{"op": "set_notes", "text": pob2_notes, "append": False}], return_mode="delta")
+        except Exception:
+            pass
         exported_files: dict[str, Any] = {}
         if export_build:
             exported_files = self.manager.export(sid, to_windows_pob2=to_windows_pob2, save_local_xml=True)
@@ -489,6 +494,38 @@ class BuildStateMachine:
             "ref_phys_max_hit": ref.phys_max_hit,
             "notes": ref.notes,
         }
+
+    @staticmethod
+    def _format_pob2_notes(
+        blueprint: BuildBlueprint,
+        targets: BuildTargets,
+        status: str,
+        ev: EvaluationResult,
+    ) -> str:
+        """Build a clean, color-coded PoB2 Notes tab summary (metrics, mechanics, gear/stat priorities)."""
+        uniques_str = ", ".join(str(u.get("name", "")) for u in ev.uniques_equipped) or "None (All Rares)"
+        open_diags = ", ".join(d.code for d in ev.diagnoses) or "None"
+        lines = [
+            f"^xFFCC00=== {blueprint.name} ({blueprint.class_name} / {blueprint.ascendancy_name}) ===^7",
+            f"Stage: {targets.stage_preset} | Status: {status} | Triad: {ev.triad_score:.1f}/100",
+            f"Budget: {ev.estimated_total_divines:.2f} / {targets.max_build_budget_divines:.0f} Div (PriceWt={ev.total_price_weight:.2f}, EconScore={ev.economy_score:.1f})",
+            "",
+            "^xFFCC00[Metrics — Pinnacle Boss lvl 82, -60% Res]^7",
+            f"- Full DPS: {ev.full_dps:,.0f} (Combined: {ev.combined_dps:,.0f})",
+            f"- Total EHP: {ev.total_ehp:,.0f} | Phys Max Hit: {ev.phys_max_hit:,.0f} | Ele Max Hit: {ev.ele_max_hit:,.0f}",
+            f"- Economy / Open Diagnoses: {open_diags}",
+            "",
+            "^xFFCC00[Key Mechanics & Uniques]^7",
+            f"- Equipped Uniques ({len(ev.uniques_equipped)}/{targets.max_unique_items}): {uniques_str}",
+            f"- Notes: {blueprint.notes or 'First-principles synthesized build.'}",
+            "",
+            "^xFFCC00[Stat & Gear Priority]^7",
+            "- 1. Weapon DPS / core scaling stats (local Accuracy/Crit/Phys/Skill Levels).",
+            "- 2. Cap Fire/Cold/Lightning Res >= 75%, meet all STR/DEX/INT & Spirit requirements.",
+            f"- 3. Chaos Res target: {targets.target_chaos_res:.0f}% (min {targets.min_chaos_res:.0f}%).",
+            "- 4. Sustain: keep boss-viable Mana/Life sustain and non-negative Net Life Regen.",
+        ]
+        return "\n".join(lines)
 
     def _persist_run_to_sqlite(
         self,

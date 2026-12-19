@@ -307,3 +307,25 @@ def test_defense_policy_pure_life_and_diminishing_returns() -> None:
     sc_high_ev = {**sc_low_ev, "defence": {**sc_low_ev["defence"], "evasion": 24000, "evade_chance": 85.0}}
     p2 = DynamicBuildWeightProfile.from_build(sc_high_ev, {"skills": [{"active": "Shadow Assault", "supports": []}], "uniques": [], "keystones": []})
     assert p2.stat_weights["evasion"] < p1.stat_weights["evasion"] * 0.25
+
+    # Range/Caster build with 55% ES (not committed to Pure ES) also defaults to Pure Life under auto_no_hybrid!
+    sc_caster_life = {
+        "character": {"class_name": "Sorceress", "ascendancy_name": "Stormweaver", "main_skill": "Spark"},
+        "offence": {"full_dps": 300_000, "crit_chance": 30.0},
+        "defence": {"life": 2200, "energy_shield": 2600, "evasion": 0, "evade_chance": 0.0, "armour": 0, "total_ehp": 18000, "phys_max_hit": 6000, "fire_res": 75, "cold_res": 75, "lightning_res": 75, "chaos_res": 10, "es_regen": 0},
+        "resources": {"mana_regen": 120, "mana_leech_rate": 0, "mana_cost_per_sec": 90, "req_dex": 0, "req_int": 160, "req_str": 0, "dex": 20, "int": 200, "str": 20},
+    }
+    p_caster = DynamicBuildWeightProfile.from_build(sc_caster_life, {"skills": [{"active": "Spark", "supports": []}], "uniques": [], "keystones": []})
+    assert "energy shield" in p_caster.excluded_domains
+
+    # Committed Pure ES build (>=75% ES + Essentia Sanguis ES Leech) resolves to Pure ES!
+    sc_pure_es = {
+        **sc_low_ev,
+        "defence": {**sc_low_ev["defence"], "life": 1300, "energy_shield": 5200, "evasion": 9000, "evade_chance": 60.0},
+    }
+    p_es = DynamicBuildWeightProfile.from_build(
+        sc_pure_es,
+        {"skills": [{"active": "Shadow Assault", "supports": []}, {"active": "Ghost Dance", "supports": []}], "uniques": [{"name": "Essentia Sanguis"}], "keystones": []},
+    )
+    assert "maximum energy shield" in p_es.stat_weights
+    assert "energy shield" not in p_es.excluded_domains

@@ -245,10 +245,12 @@ class DynamicBuildWeightProfile:
 
         evade_chance = float(dfn.get("evade_chance", 0.0) or 0.0)
         es_regen = float(dfn.get("es_regen", 0.0) or 0.0)
+        es_leech = float(dfn.get("es_leech_rate", 0.0) or 0.0)
         uniques_blob = " ".join(str(u.get("name") or "") for u in (patterns.get("uniques") or [])).lower()
         keystones_blob = " ".join(str(k) for k in (patterns.get("keystones") or [])).lower()
         has_active_es_recovery = (
             es_regen >= 80.0
+            or es_leech >= 15.0
             or "essentia sanguis" in uniques_blob
             or "soul tether" in uniques_blob
             or "eternal youth" in keystones_blob
@@ -269,10 +271,10 @@ class DynamicBuildWeightProfile:
         elif pool_mode == "hybrid":
             resolved_pool = "hybrid"
         else:
-            # auto_no_hybrid: melee defaults to Pure Life unless explicitly built around ES + active ES recovery
-            if es_share >= 0.65 and (has_active_es_recovery or is_ranged_or_caster):
-                resolved_pool = "pure_es"
-            elif is_ranged_or_caster and es_share >= 0.50:
+            # auto_no_hybrid: Pure Life is first-class for ALL archetypes (melee, range, caster, summon — matching poe.ninja!).
+            # Pure ES is selected only when the build genuinely commits to ES (>=70% ES share or CI) with recovery or ranged safety.
+            is_ci = "chaos inoculation" in keystones_blob or (life <= 10.0 and es >= 1000.0)
+            if is_ci or (es_share >= 0.70 and (has_active_es_recovery or is_ranged_or_caster)):
                 resolved_pool = "pure_es"
             else:
                 resolved_pool = "pure_life"

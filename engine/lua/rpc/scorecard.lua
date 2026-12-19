@@ -161,6 +161,8 @@ function M.extractScorecard()
 			life_leech_rate = U.num(out.LifeLeechGainRate),
 			energy_shield = U.num(out.EnergyShield),
 			es_regen = U.num(out.EnergyShieldRegenRecovery or out.EnergyShieldRegen),
+			es_leech_rate = U.num(out.EnergyShieldLeechGainRate),
+			es_recharge = U.num(out.EnergyShieldRecharge),
 			armour = U.num(out.Armour),
 			phys_dr = U.num(out.PhysicalDamageReduction),
 			evasion = U.num(out.Evasion),

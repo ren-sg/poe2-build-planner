@@ -386,6 +386,7 @@ class WeightedBuildEvaluator:
             ks_blob = " ".join(str(k) for k in (patterns.get("keystones") or [])).lower()
             has_es_recov = (
                 float(dfn.get("es_regen", 0.0) or 0.0) >= 80.0
+                or float(dfn.get("es_leech_rate", 0.0) or 0.0) >= 15.0
                 or "essentia sanguis" in uniques_blob
                 or "soul tether" in uniques_blob
                 or "eternal youth" in ks_blob

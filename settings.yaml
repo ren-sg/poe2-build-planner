@@ -22,9 +22,10 @@ build_defaults:
 # Политика защиты: выбор ОДНОГО основного пула (Life или ES, без «неуправляемого гибрида»)
 # + баланс «Дерево <-> Гир» + кривая затухающей отдачи (Diminishing Returns)
 defense_policy:
-  # auto_no_hybrid — приоритет одного пула: Pure Life для melee без ES-сустейна; Pure ES для caster/range или при ES Leech/Recharge
+  # auto_no_hybrid — приоритет одного пула для ЛЮБОГО архетипа (melee/range/caster/summon все могут и часто играют через Pure Life!).
+  #                  Pure ES выбирается только если билд явно строится вокруг ES (>=72% пула в ES или CI + активный ES-сустейн/дистанция).
   # pure_life      — всегда чистый Life (ES только побочный остаток < 22% пула)
-  # pure_es        — всегда чистый ES (требует активный ES-сустейн или range/caster)
+  # pure_es        — всегда чистый ES (требует активный ES Leech / быстрый ES Recharge / Eternal Youth / CI)
   # hybrid         — разрешить гибрид Life + ES
   pool_mode: "auto_no_hybrid"
   hybrid_forbidden_es_share_range: [0.22, 0.72]  # ES в 22-72% от (Life+ES) без активного ES-сустейна -> UNCONTROLLED_HYBRID_POOL

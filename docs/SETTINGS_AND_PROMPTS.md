@@ -30,7 +30,7 @@
 
 ### `defense_policy` (Life ИЛИ ES без неуправляемого гибрида + Diminishing Returns)
 - `pool_mode`:
-  - `"auto_no_hybrid"` *(дефолт)* — выбирать **один** основной пул: Pure Life для melee без ES-сустейна; Pure ES для caster/range или когда есть активное восстановление ES (`Essentia Sanguis`, `Eternal Youth`, `Zealot's Oath`, высокий ES Regen);
+  - `"auto_no_hybrid"` *(дефолт)* — выбирать **один** основной пул для **любого архетипа** (`melee`, `range`, `caster`, `summon` — все полноценно играют через Pure Life, включая большинство range/caster билдов на `poe.ninja`); Pure ES выбирается только при явной ставке на ES (`>= 70%` пула в ES или CI) с активным ES-сустейном (`Essentia Sanguis`, `Eternal Youth`, `Zealot's Oath`, быстрый `ES Recharge`) или безопасной дистанцией;
   - `"pure_life"` — строго Pure Life (ES только побочный остаток `< 22%`);
   - `"pure_es"` — строго Pure ES;
   - `"hybrid"` — разрешить гибрид Life + ES.

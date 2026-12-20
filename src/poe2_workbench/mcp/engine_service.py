@@ -79,16 +79,17 @@ class EngineService:
         ascendancy_name: str | None = None,
         ops: list[dict[str, Any]] | None = None,
         xml_or_code: str | None = None,
-        to_windows_pob2: bool = False,
+        to_windows_pob2: bool = True,
         filename: str | None = None,
         include_share_code: bool = True,
-        save_local_xml: bool = False,
+        save_local_xml: bool = True,
         only_shown: bool = True,
         only_non_default: bool = False,
         sections: list[str] | None = None,
         stage: str = "comfort",
         include_allocated_ids: bool = False,
         notes: str | None = None,
+        target_session_id: str | None = None,
     ) -> dict[str, Any]:
         mgr = self.get_manager()
         if action == "create":
@@ -137,6 +138,10 @@ class EngineService:
             if not session_id or notes is None:
                 return {"error": "Provide `session_id` and `notes` for action='set_notes'"}
             return mgr.patch(session_id, [{"op": "set_notes", "text": notes, "append": False}], return_mode="delta")
+        if action == "plan_respec":
+            if not session_id or not target_session_id:
+                return {"error": "Provide both `session_id` (current build) and `target_session_id` (target build) for action='plan_respec'"}
+            return mgr.plan_respec(session_id, target_session_id)
         if action == "list":
             return {
                 "sessions": [
@@ -158,7 +163,7 @@ class EngineService:
         return {
             "error": (
                 f"Unknown action {action!r}. Use create, load, clone, get_config, list_quest_rewards, "
-                "validate_skills, extract_patterns, audit_gear, export, list, or close."
+                "validate_skills, extract_patterns, audit_gear, set_notes, plan_respec, export, list, or close."
             )
         }
 
@@ -185,7 +190,7 @@ class EngineService:
         live_trade_mode: str | None = None,
         league: str | None = None,
         export_build: bool = False,
-        to_windows_pob2: bool = False,
+        to_windows_pob2: bool = True,
     ) -> dict[str, Any]:
         """Run the backtracking BuildStateMachine (UNIQUE_GEAR -> RARE_GEAR) with budget, value rewards & combo passes."""
         mgr = self.get_manager()
@@ -241,13 +246,16 @@ class EngineService:
         action: str = "audit",
         stage: str = "comfort",
         triad_weights: dict[str, float] | None = None,
+        point_budget: int | None = None,
+        required_targets: list[int | str] | None = None,
         max_iterations: int = 5,
-        max_travel_points: int = 4,
-        candidate_batch_size: int = 36,
+        max_travel_points: int = 5,
+        candidate_batch_size: int = 40,
         exploration_ratio: float = 0.30,
         persist_strategy: bool = True,
+        compact: bool = True,
     ) -> dict[str, Any]:
-        """Live PoB2 passive tree efficiency auditor & dynamic reward/penalty optimizer with Qdrant strategy memory."""
+        """Live PoB2 passive tree auditor, global Steiner optimizer, & first-principles context builder."""
         from poe2_workbench.engine.tree_efficiency import TreeEfficiencyEngine
 
         eng = TreeEfficiencyEngine(
@@ -258,6 +266,19 @@ class EngineService:
         )
         if action == "audit":
             return eng.audit(session_id, triad_weights=triad_weights, stage=stage)
+        if action == "build":
+            return eng.build(
+                session_id,
+                triad_weights=triad_weights,
+                stage=stage,
+                point_budget=point_budget,
+                required_targets=required_targets,
+                candidate_batch_size=max(candidate_batch_size, 56),
+                exploration_ratio=exploration_ratio,
+                polish_iterations=min(max_iterations, 1),
+                persist_strategy=persist_strategy,
+                compact=compact,
+            )
         if action == "optimize":
             return eng.optimize(
                 session_id,
@@ -268,8 +289,9 @@ class EngineService:
                 candidate_batch_size=candidate_batch_size,
                 exploration_ratio=exploration_ratio,
                 persist_strategy=persist_strategy,
+                compact=compact,
             )
-        return {"error": f"Unknown tree_efficiency action {action!r}. Use 'audit' or 'optimize'."}
+        return {"error": f"Unknown tree_efficiency action {action!r}. Use 'audit', 'optimize', or 'build'."}
 
     def synergy_lab(
         self,
@@ -322,6 +344,25 @@ class EngineService:
             return lab.save_rig(rig_spec, validate_in_pob2=validate_in_pob2)
         if action == "stats":
             return lab.stats()
+        if action == "clean":
+            import sqlite3
+
+            cur_commit = ""
+            unobt: set[str] = set()
+            if self.cfg.sqlite_path.is_file():
+                con = sqlite3.connect(str(self.cfg.sqlite_path))
+                r = con.execute("SELECT value FROM meta WHERE key = 'pob2_commit'").fetchone()
+                if r:
+                    cur_commit = str(r[0])
+                unobt = {
+                    str(x[0]).lower()
+                    for x in con.execute("SELECT name FROM entities WHERE entity_type = 'unique' AND is_obtainable = 0")
+                }
+                con.close()
+            return self.get_knowledge_store().cleanup_knowledge_collections(
+                current_commit=cur_commit or None,
+                unobtainable_names=unobt or None,
+            )
         if action == "probe_combo":
             return lab.probe_combo(
                 rig_name=rig_name,

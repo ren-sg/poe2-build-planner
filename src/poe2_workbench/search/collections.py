@@ -677,3 +677,128 @@ class QdrantKnowledgeStore:
                 "status": str(info.status),
             }
         return out
+
+    def cleanup_knowledge_collections(
+        self,
+        *,
+        current_commit: str | None = None,
+        unobtainable_names: set[str] | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Purge low-quality/broken/duplicate points across Qdrant knowledge collections."""
+        import re
+
+        client = self._get_qdrant()
+        existing = {c.name for c in client.get_collections().collections}
+        legacy_low = {n.lower() for n in (unobtainable_names or {"the deepest tower", "infernoclasp", "wylund's stake"})}
+        eff_arrow_re = re.compile(r"eff\s+\d+(?:\.\d+)?->(\d+(?:\.\d+)?)")
+
+        report: dict[str, Any] = {"dry_run": dry_run, "deleted_counts": {}, "deleted_samples": {}}
+
+        def _scroll_all(col: str) -> list[Any]:
+            if col not in existing:
+                return []
+            pts_all: list[Any] = []
+            offset = None
+            while True:
+                pts, offset = client.scroll(collection_name=col, limit=200, offset=offset, with_payload=True, with_vectors=False)
+                pts_all.extend(pts)
+                if offset is None:
+                    break
+            return pts_all
+
+        # 1. Clean `poe2_repair_patterns` (legacy spammy `tree_strategy:*`, negative/broken gains, legacy uniques, duplicates)
+        rep_col = self.settings.qdrant_repairs_collection
+        rep_pts = _scroll_all(rep_col)
+        rep_delete_ids: list[Any] = []
+        rep_samples: list[str] = []
+        by_group: dict[tuple[str, str, str], list[tuple[float, Any, str]]] = {}
+
+        for pt in rep_pts:
+            pl = pt.payload or {}
+            pid_str = str(pl.get("pattern_id") or pt.id)
+            src = str(pl.get("source") or "")
+            summary = str(pl.get("action_summary") or "")
+            low_blob = f"{pid_str} {summary}".lower()
+
+            if any(leg in low_blob for leg in legacy_low):
+                rep_delete_ids.append(pt.id)
+                rep_samples.append(f"{pid_str} (legacy_unique)")
+                continue
+
+            # Purge deprecated un-gated `tree_strategy:*` entries (superseded by gated `tree_practice:*`)
+            if pid_str.startswith("tree_strategy:") or src == "tree_strategy":
+                m = eff_arrow_re.search(summary)
+                final_eff = float(m.group(1)) if m else 0.0
+                is_old_commit = bool(current_commit and pl.get("pob2_commit") and pl.get("pob2_commit") != current_commit)
+                if final_eff < 88.0 or is_old_commit or pid_str.startswith("tree_strategy:"):
+                    rep_delete_ids.append(pt.id)
+                    rep_samples.append(f"{pid_str} (deprecated/low_eff={final_eff})")
+                    continue
+
+            if src not in {"first_principles"}:
+                d_dps = float(pl.get("delta_dps_pct", 0.0) or 0.0)
+                d_ehp = float(pl.get("delta_ehp_pct", 0.0) or 0.0)
+                d_tri = float(pl.get("delta_triad", 0.0) or 0.0)
+                if d_tri < -0.5 or (d_dps <= 0.0 and d_ehp <= 0.0 and d_tri <= 0.0):
+                    rep_delete_ids.append(pt.id)
+                    rep_samples.append(f"{pid_str} (non_positive_gain)")
+                    continue
+                gkey = (str(pl.get("archetype") or ""), str(pl.get("target_stage") or ""), str(pl.get("deficit_kind") or ""))
+                fresh_bonus = 100.0 if (not current_commit or pl.get("pob2_commit") == current_commit) else 0.0
+                rank_val = fresh_bonus + d_tri * 2.0 + (d_dps + d_ehp) * 0.2
+                by_group.setdefault(gkey, []).append((rank_val, pt.id, pid_str))
+
+        for _gkey, items in by_group.items():
+            if len(items) > 2:
+                items.sort(key=lambda x: x[0], reverse=True)
+                for _rv, dup_id, dup_lbl in items[2:]:
+                    rep_delete_ids.append(dup_id)
+                    rep_samples.append(f"{dup_lbl} (excess_duplicate)")
+
+        if rep_delete_ids and not dry_run:
+            client.delete(collection_name=rep_col, points_selector=qm.PointIdsList(points=rep_delete_ids), wait=True)
+        report["deleted_counts"][rep_col] = len(rep_delete_ids)
+        report["deleted_samples"][rep_col] = rep_samples[:15]
+
+        # 2. Clean `poe2_build_states` (drop failed low-score noise)
+        st_col = self.settings.qdrant_states_collection
+        st_del: list[Any] = []
+        for pt in _scroll_all(st_col):
+            pl = pt.payload or {}
+            if not pl.get("passed_hard_gates", False) and float(pl.get("triad_score", 0.0) or 0.0) < 58.0:
+                st_del.append(pt.id)
+        if st_del and not dry_run:
+            client.delete(collection_name=st_col, points_selector=qm.PointIdsList(points=st_del), wait=True)
+        report["deleted_counts"][st_col] = len(st_del)
+
+        # 3. Clean `poe2_gear_combos` (drop zero/negative impact or legacy uniques)
+        gc_col = self.settings.qdrant_gear_combos_collection
+        gc_del: list[Any] = []
+        for pt in _scroll_all(gc_col):
+            pl = pt.payload or {}
+            uname = str(pl.get("unique_name") or "").lower()
+            if (uname and uname in legacy_low) or (
+                float(pl.get("delta_dps_pct", 0.0) or 0.0) <= 0.0 and float(pl.get("delta_ehp_pct", 0.0) or 0.0) <= 0.0
+            ):
+                gc_del.append(pt.id)
+        if gc_del and not dry_run:
+            client.delete(collection_name=gc_col, points_selector=qm.PointIdsList(points=gc_del), wait=True)
+        report["deleted_counts"][gc_col] = len(gc_del)
+
+        # 4. Clean `poe2_synergies` (drop DEGRADED non-trap noise & legacy uniques)
+        syn_col = self.settings.qdrant_synergies_collection
+        syn_del: list[Any] = []
+        for pt in _scroll_all(syn_col):
+            pl = pt.payload or {}
+            blob = f"{pl.get('title', '')} {' '.join(pl.get('entities') or [])}".lower()
+            if any(leg in blob for leg in legacy_low) or (
+                str(pl.get("status") or "") == "DEGRADED" and str(pl.get("verdict") or "") != "REJECTED"
+            ):
+                syn_del.append(pt.id)
+        if syn_del and not dry_run:
+            client.delete(collection_name=syn_col, points_selector=qm.PointIdsList(points=syn_del), wait=True)
+        report["deleted_counts"][syn_col] = len(syn_del)
+
+        report["total_deleted"] = sum(report["deleted_counts"].values())
+        return report

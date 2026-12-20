@@ -157,19 +157,19 @@ tree_optimization:
     comfort_stat_bonus: 0.30          # бонус за комфортные статы (Movement Speed, Attack/Cast/Skill Speed, AoE)
     guarantee_nearby_hops: 2          # гарантированно включать ВСЕ 1-2 хоповые ноды в батч живой проверки PoB2
 
-  # 4. 2-opt Bridge-Shortcut Rerouting (сжатие развилок и короткие мосты)
+  # 4. 2-opt Bridge-Shortcut Rerouting + Global Weighted Re-Steinerization (сжатие развилок и короткие мосты)
   bridge_shortcuts:
     enabled: true
-    max_bridge_points: 3              # макс. длина нового моста (1-3 очка)
-    min_existing_tree_distance: 6     # соединять узлы, если текущий путь по дереву >= 6 очков
+    max_bridge_points: 4              # макс. длина локального моста (глобальные магистрали перекладывает GlobalTerminalRerouter)
+    min_existing_tree_distance: 5     # соединять узлы, если текущий путь по дереву >= 5 очков
     max_net_extra_points: 1           # допускает +1 очко поверх снятого обхода, если мост проходит через сильный нод
-    max_candidates_per_pass: 10       # лимит проверяемых мостов за один проход
+    max_candidates_per_pass: 12       # лимит проверяемых мостов за один проход
 
-  # 5. k-for-m Knapsack Multi-Branch Swap (снять 1-2 плохие/дорогие ветки -> вложить в 2-4 сильные)
+  # 5. Peninsula Cut Decomposition + k-for-m Knapsack Multi-Branch Swap (сброс дальних экспедиций -> плотные кластеры)
   knapsack_swaps:
     enabled: true
-    max_drop_branches: 2              # сколько худших веток/коридоров можно объединить в один сброс (1 или 2)
-    max_add_branches: 4               # до скольких новых веток набрать в освободившийся бюджет очков
-    max_budget_points: 10             # макс. бюджет очков для точного 0/1 рюкзака за один шаг
+    max_drop_branches: 2              # сколько худших веток/полуостровов можно объединить в один сброс (1 или 2)
+    max_add_branches: 5               # до скольких новых кластеров набрать в освободившийся бюджет очков
+    max_budget_points: 16             # бюджет очков для точного 0/1 рюкзака (динамически расширяется до 24 под полуострова)
     min_total_gain: 0.45              # минимальный чистый выигрыш суммарного ROI для коммита свопа
-    collapse_dead_corridors: true     # схлопывать цепочки «мёртвый мост-нотабл -> сокет/нод» в единую снимаемую ветку
+    collapse_dead_corridors: true     # схлопывать цепочки «мёртвый мост-нотабл -> сокет/нод» и дальние полуострова

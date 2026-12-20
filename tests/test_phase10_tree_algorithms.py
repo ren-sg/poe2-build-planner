@@ -8,7 +8,9 @@ from poe2_workbench.config import get_settings
 from poe2_workbench.graphs.tree_algorithms import (
     ArchetypeWeightedRouter,
     BridgeShortcutRerouter,
+    GlobalTerminalRerouter,
     KnapsackBranchSwapper,
+    PeninsulaCutAnalyzer,
     StarterComfortScorer,
     SubtreeBranchExtractor,
     TreeOptimizationConfig,
@@ -178,3 +180,110 @@ def test_starter_comfort_scorer_discounts_distant_sockets_and_rewards_1pt_starte
     )
     assert starter_adj > 3.8  # +one_point_bonus + starter_node_bonus + comfort_stat_bonus
     assert far_socket_adj < 1.0  # discounted by socket_live_roi_multiplier + over-travel + dead_bridge
+
+
+def test_global_terminal_rerouter_collapses_long_6_hop_highway_via_3_hop_bridge() -> None:
+    """Reproduce Arrows 7,8,9,10 vs Arrow 11: replace 6-hop outer Attribute climb with 3-hop inner shortcut."""
+    # Start(1) -> TopAnchor(2) and BottomAnchor(3)
+    # Bad tree connects RightTarget(99) from BottomAnchor(3) via 6 outer attribute nodes (70..75)
+    # Whereas TopAnchor(2) connects to RightTarget(99) via 3 inner nodes (110, 111, 112)
+    nodes = {
+        1: _node(1, "class_start", "Ranger"),
+        2: _node(2, "notable", "Top Core", ["20% increased Cold Damage"]),
+        3: _node(3, "notable", "Bottom Core", ["25% increased Evasion Rating"]),
+        99: _node(99, "notable", "Right Crit", ["35% increased Critical Hit Chance"]),
+    }
+    for i in range(70, 76):
+        nodes[i] = _node(i, "small", "Attribute", ["+5 to Dexterity"])
+    for i in (110, 111, 112):
+        nodes[i] = _node(i, "small", "Cold and Speed", ["6% increased Attack Speed"])
+
+    edges = [
+        (1, 2),
+        (1, 3),
+        (3, 70), (70, 71), (71, 72), (72, 73), (73, 74), (74, 75), (75, 99),
+        (2, 110), (110, 111), (111, 112), (112, 99),
+    ]
+    tree = _MiniTree(nodes, edges)
+    # Add dummy prune_tree compatibility fields (`entity_id`, `support_status`) not needed by _MiniTree if resolved
+    for nd in nodes.values():
+        nd.setdefault("ascendancy_name", None)
+    prof = _DummyProfile(off_keywords={"poison"}, good_keywords={"cold", "evasion", "critical", "attack speed"})
+    rerouter = GlobalTerminalRerouter(tree)  # type: ignore[arg-type]
+
+    bad_alloc = {2, 3, 70, 71, 72, 73, 74, 75, 99}
+    res = rerouter.reroute_globally(bad_alloc, 1, profile=prof)
+    assert res["changed"] is True
+    assert res["net_point_delta"] == -3
+    assert set(res["main_node_ids"]) == {2, 3, 110, 111, 112, 99}
+
+
+def test_peninsula_cut_analyzer_exposes_shared_trunk_multi_notable_expedition() -> None:
+    """Reproduce Arrow 6: 8 shared highway nodes leading to 2 notables must be exposed as ONE 10-point peninsula."""
+    nodes = {
+        1: _node(1, "class_start", "Ranger"),
+        2: _node(2, "notable", "Local Wheel", ["25% increased Attack Damage"]),
+        90: _node(90, "notable", "Far Mountain", ["Gain 5% of Damage as Extra Cold Damage"]),
+        91: _node(91, "notable", "Far Wave", ["35% increased Damage"]),
+    }
+    for i in range(10, 18):
+        nodes[i] = _node(i, "small", "Attribute", ["+5 to Intelligence"])
+    edges = [
+        (1, 2),
+        (2, 10), (10, 11), (11, 12), (12, 13), (13, 14), (14, 15),
+        (15, 16), (16, 90),
+        (15, 17), (17, 91),
+    ]
+    tree = _MiniTree(nodes, edges)
+    prof = _DummyProfile(off_keywords={"minion"}, good_keywords={"attack", "cold", "damage"})
+    pens = PeninsulaCutAnalyzer(tree).find_peninsulas({2, *range(10, 18), 90, 91}, 1, profile=prof)  # type: ignore[arg-type]
+    assert pens, "Expected multi-notable shared-trunk peninsula to be detected"
+    top_pen = max(pens, key=lambda p: p["marginal_points"])
+    assert top_pen["marginal_points"] == 10
+    assert top_pen["notable_count"] == 2
+    assert {90, 91}.issubset(set(top_pen["remove_ids"]))
+
+
+def test_dynamic_profile_v2_excludes_wrong_weapons_poison_projectiles_and_adapts_to_beacon_of_azis() -> None:
+    """Verify v2 context profile catches Greatsword Cyclone + Beacon of Azis + Cloak of Flame + AoE/Speed comfort."""
+    from poe2_workbench.hypotheses.dynamic_weights import DynamicBuildWeightProfile
+
+    sc = {
+        "character": {"class_name": "Huntress", "ascendancy_name": "Amazon", "main_skill": "Arctic Cyclone"},
+        "offence": {"full_dps": 150_000.0, "crit_chance": 42.5, "poison_dps": 0.0, "bleed_dps": 0.0, "ignite_dps": 0.0},
+        "defence": {
+            "life": 2200.0, "energy_shield": 120.0, "armour": 0.0, "evasion": 8000.0, "evade_chance": 50.0,
+            "block_chance": 0.0, "total_ehp": 14_000.0, "phys_max_hit": 4500.0,
+            "fire_max_hit": 9000.0, "cold_max_hit": 9000.0, "lightning_max_hit": 9000.0,
+            "fire_res": 75.0, "cold_res": 75.0, "lightning_res": 75.0, "chaos_res": 10.0,
+        },
+        "resources": {
+            "mana_regen": 50.0, "mana_leech_rate": 15.0, "mana_cost_per_sec": 0.0,
+            "str": 185.0, "dex": 90.0, "int": 96.0, "req_str": 157.0, "req_dex": 157.0, "req_int": 86.0,
+        },
+    }
+    pat = {
+        "skills": [{"active": "Arctic Cyclone", "is_channelling": True, "supports": ["Elemental Armament II"], "include_in_full_dps": True}],
+        "items": [{"slot": "Weapon 1", "base": "Greatsword", "rarity": "RARE"}],
+        "uniques": [
+            {"slot": "Amulet", "name": "Beacon of Azis"},
+            {"slot": "Body Armour", "name": "Cloak of Flame"},
+        ],
+    }
+    prof = DynamicBuildWeightProfile.from_build(sc, pat, db_path=get_settings().sqlite_path)
+    assert prof.ignores_ele_res_on_crit is True
+    assert prof.has_phys_taken_as_ele is True
+    assert prof.default_attribute == "Dexterity"  # 67 Dex deficit detected!
+    assert "penetrate" not in prof.stat_weights
+    # Stacking Toxins, Intense Dose, Precision Salvo, Bow nodes must all be flagged off-archetype!
+    assert prof.is_node_off_archetype(["Targets can be affected by +1 of your Poisons at the same time"], "Stacking Toxins")[0] is True
+    assert prof.is_node_off_archetype(["15% increased Duration of Damaging Ailments on Enemies"], "Intense Dose")[0] is True
+    assert prof.is_node_off_archetype(["8% increased Projectile Speed"], "Precision Salvo")[0] is True
+    assert prof.is_node_off_archetype(["25% increased Damage with Bows"], "Master Fletcher")[0] is True
+    # Pure AoE / Movement Speed comfort cluster gets positive ROI even with 0% raw PoB2 DPS delta!
+    aoe_roi = prof.score_live_pob2_delta(
+        dps_pct=0.0, ehp_pct=0.0, phys_mh_pct=0.0, points=1, mods=["16% increased Area of Effect", "4% increased Movement Speed"]
+    )
+    attr_roi = prof.score_live_pob2_delta(dps_pct=0.0, ehp_pct=0.0, phys_mh_pct=0.0, points=1, attr_hops=1, mods=["+5 to Strength"])
+    assert aoe_roi > 1.0
+    assert aoe_roi > attr_roi + 1.2

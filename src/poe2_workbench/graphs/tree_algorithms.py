@@ -1,16 +1,13 @@
-"""Advanced OOP passive tree optimization algorithms for PoE2.
+"""Advanced OOP passive tree optimization & global topology algorithms for PoE2.
 
-Provides five composable algorithms driven by `settings.yaml -> tree_optimization`:
-1. `ArchetypeWeightedRouter`: Builds dynamic edge weights that avoid dead/off-archetype notables
-   and gently hug useful starter/cluster nodes during Steiner & shortest-path routing.
-2. `SubtreeBranchExtractor`: Collapses dead-corridor subtrees (e.g. dead bridge notable -> Jewel Socket)
-   into atomic removable branches so live PoB2 evaluates their TRUE multi-point cost.
-3. `BridgeShortcutRerouter`: 2-opt graph cycle-bridge rerouting — detects 1..3-point connecting bridges
-   (including near class_start) that let us drop a longer 4..8-point detour spoke.
-4. `KnapsackBranchSwapper`: Exact small-budget 0/1 knapsack `k-for-m` multi-branch swapping
-   (drop 1-2 bloated/low-ROI branches -> allocate up to 4 compact high-ROI 1-3pt clusters).
-5. `StarterComfortScorer`: Transparently rewards 1-point picks, starter-zone nodes, and comfort
-   stats (Movement Speed, Attack/Cast/Skill Speed, AoE) while discounting distant Jewel Sockets.
+Provides seven composable algorithms driven by `settings.yaml -> tree_optimization`:
+1. `ArchetypeWeightedRouter`: Dynamic edge weights avoiding dead/off-archetype notables and hugging useful clusters.
+2. `SubtreeBranchExtractor`: Collapses dead-corridor subtrees AND shared-trunk peninsulas into atomic removable branches.
+3. `PeninsulaCutAnalyzer`: Rooted cut-edge decomposition exposing multi-notable highway expeditions (e.g. 13 pts for 2 notables).
+4. `GlobalTerminalRerouter`: Global Weighted Re-Steinerization + Exact 2-Tree Cut-and-Reconnect travel-chain replacement.
+5. `BridgeShortcutRerouter`: Local 2-opt graph cycle-bridge rerouting (up to `max_bridge_points`).
+6. `KnapsackBranchSwapper`: Exact branch-and-bound `k-for-m` multi-branch swapping over live PoB2 evaluations.
+7. `StarterComfortScorer`: Rewards 1-point picks, starter-zone nodes, and Comfort stats (AoE, Speed, Mobility, Range).
 """
 
 from __future__ import annotations
@@ -24,6 +21,19 @@ from networkx.algorithms.approximation import steiner_tree
 
 from poe2_workbench.config import Settings, get_settings
 from poe2_workbench.graphs.tree_graph import PassiveTreeGraph
+from poe2_workbench.graphs.tree_rerouter import GlobalTerminalRerouter, PeninsulaCutAnalyzer
+
+__all__ = [
+    "ArchetypeWeightedRouter",
+    "BridgeShortcutProposal",
+    "BridgeShortcutRerouter",
+    "GlobalTerminalRerouter",
+    "KnapsackBranchSwapper",
+    "PeninsulaCutAnalyzer",
+    "StarterComfortScorer",
+    "SubtreeBranchExtractor",
+    "TreeOptimizationConfig",
+]
 
 COMFORT_MOD_KEYWORDS: tuple[str, ...] = (
     "movement speed",
@@ -32,6 +42,8 @@ COMFORT_MOD_KEYWORDS: tuple[str, ...] = (
     "skill speed",
     "area of effect",
     "melee strike range",
+    "slowing potency",
+    "cost efficiency",
     "faster start of energy shield recharge",
     "mana on kill",
 )
@@ -47,7 +59,7 @@ class TreeOptimizationConfig:
     socket_dead_bridge_penalty: float = 2.5
     allow_drop_socketed_in_optimize: bool = True
 
-    dead_notable_traversal_penalty: float = 2.4
+    dead_notable_traversal_penalty: float = 2.8
     attr_highway_penalty: float = 0.25
     useful_node_discount: float = 0.35
     starter_zone_discount: float = 0.20
@@ -55,21 +67,25 @@ class TreeOptimizationConfig:
     starter_radius_hops: int = 6
     starter_node_bonus: float = 0.40
     one_point_bonus: float = 0.50
-    comfort_stat_bonus: float = 0.30
+    comfort_stat_bonus: float = 0.35
     guarantee_nearby_hops: int = 2
 
     bridge_enabled: bool = True
-    bridge_max_points: int = 3
-    bridge_min_tree_distance: int = 6
+    bridge_max_points: int = 4
+    bridge_min_tree_distance: int = 5
     bridge_max_net_extra_points: int = 1
-    bridge_max_candidates: int = 10
+    bridge_max_candidates: int = 12
 
     knapsack_enabled: bool = True
     knapsack_max_drop_branches: int = 2
-    knapsack_max_add_branches: int = 4
-    knapsack_max_budget_points: int = 10
+    knapsack_max_add_branches: int = 5
+    knapsack_max_budget_points: int = 16
     knapsack_min_total_gain: float = 0.45
     collapse_dead_corridors: bool = True
+
+    peninsula_min_points: int = 5
+    peninsula_max_points: int = 26
+    peninsula_min_pts_per_notable: float = 3.4
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None) -> TreeOptimizationConfig:
@@ -100,7 +116,7 @@ class TreeOptimizationConfig:
             bridge_max_net_extra_points=int(br["max_net_extra_points"]),
             bridge_max_candidates=int(br["max_candidates_per_pass"]),
             knapsack_enabled=bool(ks["enabled"]),
-            knapsack_max_drop_branches=int(ks["max_drop_branches"]),
+            knapsack_max_drop_branches=int(ks["knapsack_max_drop_branches"] if "knapsack_max_drop_branches" in ks else ks["max_drop_branches"]),
             knapsack_max_add_branches=int(ks["max_add_branches"]),
             knapsack_max_budget_points=int(ks["max_budget_points"]),
             knapsack_min_total_gain=float(ks["min_total_gain"]),
@@ -142,30 +158,34 @@ class StarterComfortScorer:
         points: int,
         mods: list[str],
         dead_bridge_notables: int = 0,
+        is_off_archetype: bool = False,
     ) -> float:
         """Apply socket discount, dead-bridge penalty, and starter/1-pt comfort bonus to live ROI/pt."""
+        if is_off_archetype:
+            return round(min(float(raw_roi), -1.0), 4)
         score = float(raw_roi)
         low_type = str(node_type or "").lower()
         if low_type in {"jewel_socket", "jewel", "socket"}:
             score *= self.cfg.socket_live_roi_multiplier
             if points > self.cfg.socket_max_travel_points:
-                score -= 0.85 * (points - self.cfg.socket_max_travel_points)
+                score -= 0.90 * (points - self.cfg.socket_max_travel_points)
             if dead_bridge_notables > 0:
                 score -= (self.cfg.socket_dead_bridge_penalty * dead_bridge_notables) / max(1, points)
         else:
             if dead_bridge_notables > 0:
-                score -= (0.65 * self.cfg.socket_dead_bridge_penalty * dead_bridge_notables) / max(1, points)
+                score -= (0.75 * self.cfg.socket_dead_bridge_penalty * dead_bridge_notables) / max(1, points)
+            has_comf = self.has_comfort_mods(mods)
+            if has_comf and score >= -0.05:
+                score += self.cfg.comfort_stat_bonus / max(1.0, float(points))
             if points == 1 and score > 0.0:
                 score += self.cfg.one_point_bonus
             if self.is_in_starter_zone(node_id) and score > 0.0:
                 score += self.cfg.starter_node_bonus
-            if self.has_comfort_mods(mods) and score > 0.0:
-                score += self.cfg.comfort_stat_bonus / max(1.0, float(points))
         return round(score, 4)
 
 
 class ArchetypeWeightedRouter:
-    """Builds an archetype-weighted copy of the passive graph so routing avoids dead notables."""
+    """Builds an archetype-weighted copy of the passive graph so routing avoids dead notables & long highways."""
 
     def __init__(self, tree: PassiveTreeGraph, cfg: TreeOptimizationConfig | None = None) -> None:
         self.tree = tree
@@ -187,11 +207,13 @@ class ArchetypeWeightedRouter:
             return 100.0
         ntype = nd.get("node_type")
         if ntype == "class_start" or (protected_terminals and nid in protected_terminals):
-            return 0.75
+            return 0.72
         name = str(nd.get("name") or "")
         mods = nd.get("mods") or []
         is_attr = ntype == "small" and (name.lower() == "attribute" or (len(mods) == 1 and "+5 to" in mods[0].lower()))
         if is_attr:
+            if profile is not None and getattr(profile, "is_stat_stacker", False):
+                return 0.92
             return 1.0 + self.cfg.attr_highway_penalty
 
         if profile is None:
@@ -205,8 +227,8 @@ class ArchetypeWeightedRouter:
             return 1.0 + (0.65 * self.cfg.dead_notable_traversal_penalty)
 
         cost = 1.0
-        if pre >= 1.2:
-            cost -= min(self.cfg.useful_node_discount, 0.08 * pre)
+        if pre >= 1.0:
+            cost -= min(self.cfg.useful_node_discount, 0.09 * pre)
         if starter_nodes and nid in starter_nodes and pre > 0.0:
             cost -= self.cfg.starter_zone_discount
         return max(0.55, round(cost, 3))
@@ -220,10 +242,7 @@ class ArchetypeWeightedRouter:
     ) -> nx.Graph:
         """Create an archetype-weighted main-tree component graph for Steiner / shortest-path routing."""
         comp = nx.node_connected_component(self.tree.graph, start_id)
-        main_nodes = [
-            n for n in comp
-            if not self.tree.nodes_by_id[n].get("ascendancy_name")
-        ]
+        main_nodes = [n for n in comp if not self.tree.nodes_by_id[n].get("ascendancy_name")]
         starter_nodes = set(
             nx.single_source_shortest_path_length(
                 self.tree.graph, start_id, cutoff=max(1, self.cfg.starter_radius_hops)
@@ -239,7 +258,8 @@ class ArchetypeWeightedRouter:
         g.add_nodes_from(main_nodes)
         for u, v in self.tree.graph.subgraph(main_nodes).edges():
             w = 0.5 * (node_costs[u] + node_costs[v])
-            g.add_edge(u, v, weight=round(w, 4))
+            g.add_edge(u, v, weight=round(w, 4), entry_cost=node_costs[v])
+        g.graph["node_costs"] = node_costs
         return g
 
     def plan_weighted_steiner(
@@ -248,7 +268,7 @@ class ArchetypeWeightedRouter:
         terminals: list[int],
         profile: Any | None,
     ) -> list[int]:
-        """Connect `start_id` + `terminals` using archetype-weighted Steiner tree with zero dead-ends."""
+        """Connect `start_id` + `terminals` using archetype-weighted Steiner + exact 2-Tree Cut-and-Reconnect."""
         uniq_terms: list[int] = [start_id]
         for t in terminals:
             if t not in uniq_terms and t in self.tree.nodes_by_id:
@@ -262,14 +282,20 @@ class ArchetypeWeightedRouter:
         st = steiner_tree(g, reachable, weight="weight")
         from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
 
+        prot = set(reachable)
         pruned = PassiveTreeOptimizer(self.tree).prune_tree(
-            list(st.nodes()), start=start_id, protected_node_ids=set(reachable)
+            list(st.nodes()), start=start_id, protected_node_ids=prot
         )
-        return sorted(pruned.get("allocated_node_ids") or st.nodes())
+        base_nodes = set(pruned.get("allocated_node_ids") or st.nodes())
+        # Polish Steiner approximation with exact 2-Tree Cut-and-Reconnect so zero suboptimal highways survive!
+        polished = GlobalTerminalRerouter(self.tree, self.cfg).polish_steiner_chains(
+            base_nodes, start_id, prot, g
+        )
+        return sorted(polished)
 
 
 class SubtreeBranchExtractor:
-    """Extracts both leaf branches AND collapsed dead-corridor subtrees (e.g. dead notable -> Jewel Socket)."""
+    """Extracts leaf branches, collapsed dead-corridor subtrees, AND multi-notable highway peninsulas."""
 
     def __init__(self, tree: PassiveTreeGraph, cfg: TreeOptimizationConfig | None = None) -> None:
         self.tree = tree
@@ -277,9 +303,7 @@ class SubtreeBranchExtractor:
 
     def _is_dead_bridge_notable(self, nid: int, profile: Any | None) -> bool:
         nd = self.tree.nodes_by_id.get(nid)
-        if not nd or nd.get("node_type") != "notable":
-            return False
-        if profile is None:
+        if not nd or nd.get("node_type") != "notable" or profile is None:
             return False
         mods = nd.get("mods") or []
         name = str(nd.get("name") or "")
@@ -295,8 +319,9 @@ class SubtreeBranchExtractor:
         profile: Any | None = None,
         *,
         protected_ids: set[int] | None = None,
+        include_peninsulas: bool = True,
     ) -> list[dict[str, Any]]:
-        """Return removable leaf branches + collapsed dead-corridor subtrees with accurate marginal point counts."""
+        """Return removable leaf branches + collapsed dead-corridor subtrees + bloated highway peninsulas."""
         from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
 
         tg = self.tree
@@ -304,14 +329,14 @@ class SubtreeBranchExtractor:
         sub_nodes = set(main_alloc) | {start_id}
         prot = set(protected_ids or set())
         important = [
-            n for n in main_alloc
-            if tg.nodes_by_id[n]["node_type"] in {"notable", "keystone", "jewel_socket"}
+            n for n in main_alloc if tg.nodes_by_id[n]["node_type"] in {"notable", "keystone", "jewel_socket"}
         ]
         important_set = set(important)
 
-        # 1. Standard non-bridge leaves
         branches: list[dict[str, Any]] = []
         seen_remove_sets: set[tuple[int, ...]] = set()
+
+        # 1. Standard non-bridge leaves
         for target in sorted(important):
             if target in prot:
                 continue
@@ -338,59 +363,65 @@ class SubtreeBranchExtractor:
                     "attr_hops": sum(1 for d in dead_ids if opt.is_attribute_travel(tg.nodes_by_id[d])),
                     "dead_bridge_notables": 0,
                     "is_collapsed_corridor": False,
+                    "is_peninsula": False,
                 }
             )
 
-        if not self.cfg.collapse_dead_corridors:
-            return branches
+        # 2. Collapsed dead-corridor subtrees (e.g. dead notable -> Jewel Socket)
+        if self.cfg.collapse_dead_corridors:
+            for bridge in sorted(important):
+                if bridge in prot or not self._is_dead_bridge_notable(bridge, profile):
+                    continue
+                rem = sub_nodes - {bridge}
+                rem_g = tg.graph.subgraph(rem)
+                if start_id not in rem_g:
+                    continue
+                comp = nx.node_connected_component(rem_g, start_id)
+                severed = sub_nodes - comp
+                severed_important = severed & important_set
+                if not severed_important or (severed_important & prot):
+                    continue
+                non_dead_terminals = [
+                    n for n in severed_important if n != bridge and not self._is_dead_bridge_notable(n, profile)
+                ]
+                if len(non_dead_terminals) > 1:
+                    continue
+                dead_small, _ = opt.find_removable_small_nodes(comp, start_id)
+                remove_ids = sorted(severed | set(dead_small))
+                if len(remove_ids) > 12 or len(remove_ids) <= 1:
+                    continue
+                key = tuple(remove_ids)
+                if key in seen_remove_sets:
+                    continue
+                seen_remove_sets.add(key)
+                primary_id = non_dead_terminals[0] if non_dead_terminals else bridge
+                dead_bridges_count = sum(1 for n in severed_important if self._is_dead_bridge_notable(n, profile))
+                branches.append(
+                    {
+                        "target_id": primary_id,
+                        "label": f"{tg.nodes_by_id[primary_id]['name']} [corridor via {tg.nodes_by_id[bridge]['name']}]",
+                        "node_type": tg.nodes_by_id[primary_id]["node_type"],
+                        "remove_ids": remove_ids,
+                        "marginal_points": len(remove_ids),
+                        "attr_hops": sum(
+                            1 for d in remove_ids if d != primary_id and opt.is_attribute_travel(tg.nodes_by_id[d])
+                        ),
+                        "dead_bridge_notables": dead_bridges_count,
+                        "is_collapsed_corridor": True,
+                        "is_peninsula": False,
+                    }
+                )
 
-        # 2. Collapsed dead-corridor subtrees:
-        #    If dropping a dead/off-archetype notable ONLY disconnects a single leaf socket/notable (or other dead notables),
-        #    emit the ENTIRE dead corridor as one atomic removable branch!
-        for bridge in sorted(important):
-            if bridge in prot or not self._is_dead_bridge_notable(bridge, profile):
-                continue
-            rem = sub_nodes - {bridge}
-            rem_g = tg.graph.subgraph(rem)
-            if start_id not in rem_g:
-                continue
-            comp = nx.node_connected_component(rem_g, start_id)
-            severed = sub_nodes - comp
-            severed_important = severed & important_set
-            if not severed_important or (severed_important & prot):
-                continue
-            # Only collapse corridors of size <= 9 with at most 1 non-dead leaf terminal (e.g. a Jewel Socket!)
-            non_dead_terminals = [
-                n for n in severed_important
-                if n != bridge and not self._is_dead_bridge_notable(n, profile)
-            ]
-            if len(non_dead_terminals) > 1:
-                continue
-            dead_small, _ = opt.find_removable_small_nodes(comp, start_id)
-            remove_ids = sorted(severed | set(dead_small))
-            if len(remove_ids) > 10 or len(remove_ids) <= 1:
-                continue
-            key = tuple(remove_ids)
-            if key in seen_remove_sets:
-                continue
-            seen_remove_sets.add(key)
-            primary_id = non_dead_terminals[0] if non_dead_terminals else bridge
-            dead_bridges_count = sum(1 for n in severed_important if self._is_dead_bridge_notable(n, profile))
-            branches.append(
-                {
-                    "target_id": primary_id,
-                    "label": f"{tg.nodes_by_id[primary_id]['name']} [corridor via {tg.nodes_by_id[bridge]['name']}]",
-                    "node_type": tg.nodes_by_id[primary_id]["node_type"],
-                    "remove_ids": remove_ids,
-                    "marginal_points": len(remove_ids),
-                    "attr_hops": sum(
-                        1 for d in remove_ids
-                        if d != primary_id and opt.is_attribute_travel(tg.nodes_by_id[d])
-                    ),
-                    "dead_bridge_notables": dead_bridges_count,
-                    "is_collapsed_corridor": True,
-                }
-            )
+        # 3. Multi-notable highway peninsulas (fixes spending 11-15 travel nodes for 2 mediocre notables!)
+        if include_peninsulas:
+            for pen in PeninsulaCutAnalyzer(tg, self.cfg).find_peninsulas(
+                main_alloc, start_id, profile=profile, protected_ids=prot
+            ):
+                key = tuple(pen["remove_ids"])
+                if key not in seen_remove_sets:
+                    seen_remove_sets.add(key)
+                    branches.append(pen)
+
         return branches
 
 
@@ -409,7 +440,7 @@ class BridgeShortcutProposal:
 
 
 class BridgeShortcutRerouter:
-    """2-opt cycle-bridge rerouting: detects 1..3-point shortcuts that compress long detours or unlock starter nodes."""
+    """2-opt cycle-bridge rerouting: detects 1..max_bridge_points shortcuts that compress detours or grab starter notables."""
 
     def __init__(self, tree: PassiveTreeGraph, cfg: TreeOptimizationConfig | None = None) -> None:
         self.tree = tree
@@ -423,7 +454,6 @@ class BridgeShortcutRerouter:
         *,
         protected_ids: set[int] | None = None,
     ) -> list[BridgeShortcutProposal]:
-        """Scan unallocated 1..max_bridge_points bridges connecting distant tree nodes and compute removable detours."""
         if not self.cfg.bridge_enabled:
             return []
         tg = self.tree
@@ -435,24 +465,19 @@ class BridgeShortcutRerouter:
             sub_g = tg.graph.subgraph(sub_nodes)
 
         prot = set(protected_ids or set()) | {start_id}
-        # Important non-dead terminals must remain connected after removing the detour segment
         keep_terminals = {
-            n for n in sub_nodes
+            n
+            for n in sub_nodes
             if n in prot
             or (
                 tg.nodes_by_id[n]["node_type"] in {"notable", "keystone", "jewel_socket"}
                 and not self._is_droppable_detour_notable(n, profile)
             )
         }
-
-        # Precompute all-pairs shortest-path lengths inside the current allocated tree (<=125 nodes -> <1ms!)
         tree_dists = dict(nx.all_pairs_shortest_path_length(sub_g))
-
-        # BFS outward from sub_nodes up to max_bridge_points to discover short bridges between two tree nodes
         proposals: list[BridgeShortcutProposal] = []
         seen_pairs: set[tuple[tuple[int, ...], tuple[int, ...]]] = set()
 
-        # Find boundary unallocated nodes adjacent to sub_nodes
         boundary = {
             nb
             for u in sub_nodes
@@ -460,15 +485,12 @@ class BridgeShortcutRerouter:
             if nb not in sub_nodes and not tg.nodes_by_id[nb].get("ascendancy_name")
         }
 
-        # Explore short unallocated paths of length 1..bridge_max_points starting from each boundary node
         visited_bridges: set[tuple[int, ...]] = set()
         for b0 in sorted(boundary):
-            # Queue holds (path_of_unalloc_nodes,)
             q: deque[list[int]] = deque([[b0]])
             while q:
                 bpath = q.popleft()
                 last = bpath[-1]
-                # Check all tree anchors touching the start & end of bpath
                 start_anchors = [nb for nb in tg.graph.neighbors(bpath[0]) if nb in sub_nodes]
                 end_anchors = [nb for nb in tg.graph.neighbors(last) if nb in sub_nodes]
                 if start_anchors and end_anchors:
@@ -483,9 +505,7 @@ class BridgeShortcutRerouter:
                             if bkey in visited_bridges:
                                 continue
                             visited_bridges.add(bkey)
-                            prop = self._evaluate_bridge(
-                                sub_nodes, start_id, u, v, bpath, keep_terminals, profile
-                            )
+                            prop = self._evaluate_bridge(sub_nodes, start_id, u, v, bpath, keep_terminals, profile)
                             if prop is not None:
                                 pkey = (tuple(prop.add_ids), tuple(prop.remove_ids))
                                 if pkey not in seen_pairs:
@@ -521,17 +541,14 @@ class BridgeShortcutRerouter:
         profile: Any | None,
     ) -> BridgeShortcutProposal | None:
         tg = self.tree
-        # Find the existing path in sub_nodes between u and v
         sub_g = tg.graph.subgraph(sub_nodes)
         try:
             old_path = nx.shortest_path(sub_g, u, v)
         except nx.NetworkXNoPath:
             return None
 
-        # Candidate removable nodes: interior nodes of old_path that are NOT keep_terminals
         trial_nodes = set(sub_nodes) | set(bpath)
         removed: list[int] = []
-        # Peel interior nodes greedily while keeping all `keep_terminals` connected to `start_id`
         for cand in old_path[1:-1]:
             if cand in keep_terminals or cand in bpath:
                 continue
@@ -547,7 +564,6 @@ class BridgeShortcutRerouter:
         if not removed:
             return None
 
-        # Also peel any newly created dead-end small stubs after the reroute
         from poe2_workbench.graphs.tree_optimizer import PassiveTreeOptimizer
 
         opt = PassiveTreeOptimizer(tg)
@@ -567,14 +583,9 @@ class BridgeShortcutRerouter:
                     useful_notables.append(nd["name"])
                     bridge_bonus += min(4.0, pre * 0.6)
                 elif pre < 0.0:
-                    return None  # Don't bridge through a dead/harmful notable
+                    return None
 
-        dropped_dead = [
-            tg.nodes_by_id[r]["name"]
-            for r in removed
-            if tg.nodes_by_id[r]["node_type"] == "notable"
-        ]
-        # Accept strict compression (net_delta <= 0) OR up to +max_net_extra_points if picking up a useful notable
+        dropped_dead = [tg.nodes_by_id[r]["name"] for r in removed if tg.nodes_by_id[r]["node_type"] == "notable"]
         if net_delta > 0:
             if net_delta > self.cfg.bridge_max_net_extra_points or not useful_notables:
                 return None
@@ -595,7 +606,7 @@ class BridgeShortcutRerouter:
 
 
 class KnapsackBranchSwapper:
-    """Exact small-budget 0/1 knapsack `k-for-m` swapper over live PoB2 branch evaluations."""
+    """Exact branch-and-bound 0/1 knapsack `k-for-m` swapper supporting large peninsula drops (up to 24 pts)."""
 
     def __init__(self, cfg: TreeOptimizationConfig | None = None) -> None:
         self.cfg = cfg or TreeOptimizationConfig.from_settings()
@@ -608,13 +619,11 @@ class KnapsackBranchSwapper:
         unspent_points: int,
         min_gain: float | None = None,
     ) -> dict[str, Any] | None:
-        """Select optimal (drop 1..k branches) -> (add 1..m non-overlapping candidates) maximizing total live reward."""
         if not self.cfg.knapsack_enabled or not alloc_branches or not add_candidates:
             return None
         threshold = self.cfg.knapsack_min_total_gain if min_gain is None else float(min_gain)
 
-        # Consider worst 5 single drops + non-overlapping pairs (when max_drop_branches >= 2)
-        worst_pool = sorted(alloc_branches, key=lambda b: float(b["adjusted_roi"]))[:5]
+        worst_pool = sorted(alloc_branches, key=lambda b: float(b["adjusted_roi"]))[:6]
         drop_combos: list[list[dict[str, Any]]] = [[b] for b in worst_pool]
         if self.cfg.knapsack_max_drop_branches >= 2:
             for i in range(len(worst_pool)):
@@ -624,12 +633,11 @@ class KnapsackBranchSwapper:
                     if s1.isdisjoint(s2):
                         drop_combos.append([worst_pool[i], worst_pool[j]])
 
-        # Keep top 20 positive-ROI add candidates for fast exact subset DP
         top_adds = sorted(
-            [c for c in add_candidates if float(c.get("adjusted_roi", c.get("reward_per_point", 0.0))) > 0.2],
-            key=lambda c: float(c.get("rank_score", c.get("adjusted_roi", 0.0))),
+            [c for c in add_candidates if float(c.get("adjusted_roi", c.get("reward_per_point", 0.0))) > 0.15],
+            key=lambda c: float(c.get("adjusted_roi", c.get("reward_per_point", 0.0))),
             reverse=True,
-        )[:20]
+        )[:22]
         if not top_adds:
             return None
 
@@ -638,17 +646,19 @@ class KnapsackBranchSwapper:
 
         for drops in drop_combos:
             drop_pts = sum(int(d["marginal_points"]) for d in drops)
-            budget = min(self.cfg.knapsack_max_budget_points, int(unspent_points) + drop_pts)
+            # Dynamically expand budget when dropping a large 12-20pt peninsula so freed points aren't stranded!
+            budget = min(24, max(self.cfg.knapsack_max_budget_points, int(unspent_points) + drop_pts))
+            budget = min(budget, int(unspent_points) + drop_pts)
             if budget <= 0:
                 continue
+            max_adds = max(self.cfg.knapsack_max_add_branches, min(7, (budget + 1) // 2))
             drop_total_reward = sum(
                 float(d["adjusted_roi"]) * max(1, int(d["marginal_points"])) for d in drops
             )
             dropped_ids = {int(x) for d in drops for x in d["remove_ids"]}
 
-            # Exact DFS bounded knapsack for 1..max_add_branches non-overlapping additions
             chosen_adds, add_total_reward, add_pts = self._solve_exact_subset(
-                top_adds, budget, self.cfg.knapsack_max_add_branches, dropped_ids
+                top_adds, budget, max_adds, dropped_ids
             )
             if not chosen_adds:
                 continue
@@ -675,13 +685,12 @@ class KnapsackBranchSwapper:
         max_items: int,
         excluded_ids: set[int],
     ) -> tuple[list[dict[str, Any]], float, int]:
-        """Branch-and-bound exact subset selection ensuring disjoint path nodes and point budget."""
+        """Fast upper-bound-pruned branch-and-bound subset selection (sorted by ROI descending)."""
         best_pick: list[dict[str, Any]] = []
         best_val = 0.0
         best_cost = 0
 
-        # Precompute node sets & total reward per candidate
-        items: list[tuple[dict[str, Any], set[int], int, float]] = []
+        items: list[tuple[dict[str, Any], set[int], int, float, float]] = []
         for c in candidates:
             pset = {int(x) for x in (c.get("path_node_ids") or [c["node_id"]])}
             if pset & excluded_ids:
@@ -689,12 +698,21 @@ class KnapsackBranchSwapper:
             cost = max(1, int(c.get("travel_points", len(pset))))
             if cost > budget:
                 continue
-            val = float(c.get("adjusted_roi", c.get("reward_per_point", 0.0))) * cost
-            items.append((c, pset, cost, val))
+            roi = float(c.get("adjusted_roi", c.get("reward_per_point", 0.0)))
+            val = roi * cost
+            items.append((c, pset, cost, val, roi))
 
+        items.sort(key=lambda x: x[4], reverse=True)
         n = len(items)
 
-        def dfs(idx: int, rem_budget: int, used_nodes: set[int], cur_pick: list[dict[str, Any]], cur_val: float, cur_cost: int) -> None:
+        def dfs(
+            idx: int,
+            rem_budget: int,
+            used_nodes: set[int],
+            cur_pick: list[dict[str, Any]],
+            cur_val: float,
+            cur_cost: int,
+        ) -> None:
             nonlocal best_pick, best_val, best_cost
             if cur_val > best_val + 1e-6:
                 best_val = cur_val
@@ -702,8 +720,13 @@ class KnapsackBranchSwapper:
                 best_cost = cur_cost
             if idx >= n or len(cur_pick) >= max_items or rem_budget <= 0:
                 return
+            # Fractional knapsack upper bound: items are sorted by ROI/pt descending!
+            if cur_val + (rem_budget * items[idx][4]) <= best_val + 1e-6:
+                return
             for i in range(idx, n):
-                c, pset, cost, val = items[i]
+                c, pset, cost, val, roi = items[i]
+                if cur_val + (rem_budget * roi) <= best_val + 1e-6:
+                    break
                 if cost > rem_budget or (pset & used_nodes):
                     continue
                 cur_pick.append(c)

@@ -312,7 +312,10 @@ class PassiveTreeOptimizer:
             and tg.nodes_by_id[n]["node_type"] not in {"class_start", "ascendancy_start"}
         }
 
-        start_id: int | None = tg.resolve_node(start) if start is not None else None
+        if isinstance(start, int) and start in tg.nodes_by_id:
+            start_id: int | None = start
+        else:
+            start_id = tg.resolve_node(start) if (start is not None and hasattr(tg, "resolve_node")) else None
         if start_id is None:
             for n in valid:
                 if tg.nodes_by_id[n]["node_type"] == "class_start":
@@ -531,15 +534,24 @@ class PassiveTreeOptimizer:
         comp_all = nx.node_connected_component(tg.graph, start_id)
         main_comp = {n for n in comp_all if not tg.nodes_by_id[n]["ascendancy_name"]}
 
+        from poe2_workbench.graphs.tree_algorithms import GlobalTerminalRerouter, TreeOptimizationConfig
+
+        tcfg = TreeOptimizationConfig.from_settings()
         # Precompute node rewards and weighted entry costs
         node_cost: dict[int, float] = {
-            n: self._edge_entry_cost(n, active_goals, exclude_keywords, attribute_cost=1.40)
+            n: self._edge_entry_cost(n, active_goals, exclude_keywords, attribute_cost=1.35)
             for n in main_comp
         }
         base_reward: dict[int, float] = {
-            n: self.score_node_reward(n, active_goals, exclude_keywords=exclude_keywords, jewel_socket_reward=11.5)
+            n: self.score_node_reward(n, active_goals, exclude_keywords=exclude_keywords, jewel_socket_reward=tcfg.socket_static_reward)
             for n in main_comp
         }
+
+        wg = nx.Graph()
+        wg.add_nodes_from(main_comp)
+        for u, v in tg.graph.subgraph(main_comp).edges():
+            wg.add_edge(u, v, weight=0.5 * (node_cost[u] + node_cost[v]))
+        wg.graph["node_costs"] = node_cost
 
         # Build weighted graph view for initial Steiner trunk of required targets
         req_ids: set[int] = set()
@@ -553,13 +565,11 @@ class PassiveTreeOptimizer:
 
         current: set[int] = {start_id}
         if req_ids:
-            wg = nx.Graph()
-            for u, v in tg.graph.subgraph(main_comp).edges():
-                wg.add_edge(u, v, weight=0.5 * (node_cost[u] + node_cost[v]))
             st = steiner_tree(wg, [start_id, *sorted(req_ids)], weight="weight")
             current = set(st.nodes())
             pruned0 = self.prune_tree(current, start=start_id, goals=active_goals, protected_node_ids=req_ids | {start_id})
             current = set(pruned0["main_node_ids"]) | {start_id}
+            current = GlobalTerminalRerouter(tg, tcfg).polish_steiner_chains(current, start_id, req_ids | {start_id}, wg)
 
         # Candidate targets: notables + jewel sockets (never auto-pick unrequested keystones)
         candidate_pool = [
@@ -582,7 +592,7 @@ class PassiveTreeOptimizer:
                 if rem <= 0:
                     break
                 cur_sockets = sum(1 for n in work if tg.nodes_by_id[n]["node_type"] == "jewel_socket")
-                _, hops, parent = self._multi_source_dijkstra(work, main_comp, node_cost, max_hops=min(rem, 12))
+                _, hops, parent = self._multi_source_dijkstra(work, main_comp, node_cost, max_hops=min(rem, 10))
 
                 best_cand: int | None = None
                 best_roi = 0.35
@@ -594,21 +604,28 @@ class PassiveTreeOptimizer:
                     h = hops.get(cid)
                     if h is None or h <= 0 or h > rem:
                         continue
+                    path = self._reconstruct(cid, parent)
+                    if not path or len(path) > rem:
+                        continue
+                    dead_bridges = sum(
+                        1 for p in path[:-1]
+                        if tg.nodes_by_id[p]["node_type"] == "notable" and base_reward[p] <= 0.25
+                    )
                     ntype = tg.nodes_by_id[cid]["node_type"]
                     if ntype == "jewel_socket":
                         if cur_sockets >= max_jewel_sockets:
                             continue
-                        rew = 15.5 if cur_sockets < min_jewel_sockets else 10.0
+                        max_sock_hops = 6 if cur_sockets < min_jewel_sockets else tcfg.socket_max_travel_points
+                        if len(path) > max_sock_hops or dead_bridges > 0:
+                            continue
+                        rew = 17.0 if cur_sockets < min_jewel_sockets else tcfg.socket_static_reward
                     else:
-                        rew = base_reward[cid]
+                        rew = base_reward[cid] - (tcfg.socket_dead_bridge_penalty * dead_bridges)
 
-                    path = self._reconstruct(cid, parent)
-                    if not path or len(path) > rem:
-                        continue
                     attr_hops = sum(1 for p in path[:-1] if self.is_attribute_travel(tg.nodes_by_id[p]))
                     small_rew = sum(max(0.0, base_reward[p]) for p in path[:-1])
-                    stretch_pen = 1.25 * max(0, len(path) - max_branch_cost)
-                    net = rew + 0.60 * small_rew - attribute_travel_penalty * attr_hops - stretch_pen
+                    stretch_pen = 1.35 * max(0, len(path) - max_branch_cost)
+                    net = rew + 0.65 * small_rew - attribute_travel_penalty * attr_hops - stretch_pen
                     roi = net / len(path)
                     if roi > best_roi:
                         best_roi = roi
@@ -629,17 +646,27 @@ class PassiveTreeOptimizer:
             sockets = sum(1 for n in main if tg.nodes_by_id[n]["node_type"] == "jewel_socket")
             attr_cnt = sum(1 for n in main if self.is_attribute_travel(tg.nodes_by_id[n]))
             notable_rew = sum(
-                (13.0 if tg.nodes_by_id[n]["node_type"] == "jewel_socket" else base_reward[n])
+                (9.5 if tg.nodes_by_id[n]["node_type"] == "jewel_socket" else base_reward[n])
                 for n in main
                 if tg.nodes_by_id[n]["node_type"] in {"notable", "keystone", "jewel_socket"}
             )
             small_rew = sum(base_reward[n] for n in main if tg.nodes_by_id[n]["node_type"] == "small")
             socket_pen = 8.0 * max(0, min_jewel_sockets - sockets)
             unspent_pen = 1.8 * max(0, point_budget - len(main))
-            return notable_rew + 0.6 * small_rew - attribute_travel_penalty * attr_cnt - socket_pen - unspent_pen
+            return notable_rew + 0.65 * small_rew - attribute_travel_penalty * attr_cnt - socket_pen - unspent_pen
 
         current, c0 = greedy_expand(current)
         total_cycle_pruned += c0
+
+        # Global travel-chain polish + refill so zero long detours remain!
+        terms_now = {start_id} | {
+            n for n in current
+            if tg.nodes_by_id[n]["node_type"] in {"notable", "keystone", "jewel_socket"}
+            and (tg.nodes_by_id[n]["node_type"] != "notable" or base_reward[n] > 0.25)
+        }
+        current = GlobalTerminalRerouter(tg, tcfg).polish_steiner_chains(current, start_id, terms_now, wg)
+        current, c_pol = greedy_expand(current)
+        total_cycle_pruned += c_pol
 
         # Local 1-swap refinement: drop worst/overpriced non-required branch and refill
         for _ in range(6):

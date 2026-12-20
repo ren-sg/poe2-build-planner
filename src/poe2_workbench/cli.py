@@ -146,6 +146,40 @@ def qdrant_stats() -> None:
     console.print(table)
 
 
+@app.command("qdrant-clean")
+def qdrant_clean(
+    dry_run: bool = typer.Option(False, "--dry-run", help="Preview stale/broken points without deleting."),
+) -> None:
+    """Purge deprecated/broken/duplicate points across Qdrant knowledge collections."""
+    import sqlite3
+
+    from poe2_workbench.search.collections import QdrantKnowledgeStore
+
+    cfg = get_settings()
+    cur_commit = ""
+    unobtainable: set[str] = set()
+    if cfg.sqlite_path.is_file():
+        con = sqlite3.connect(str(cfg.sqlite_path))
+        row = con.execute("SELECT value FROM meta WHERE key = 'pob2_commit'").fetchone()
+        if row:
+            cur_commit = str(row[0])
+        unobtainable = {
+            str(r[0]).lower()
+            for r in con.execute("SELECT name FROM entities WHERE entity_type = 'unique' AND is_obtainable = 0")
+        }
+        con.close()
+
+    with QdrantKnowledgeStore(cfg) as ks:
+        rep = ks.cleanup_knowledge_collections(
+            current_commit=cur_commit or None,
+            unobtainable_names=unobtainable or None,
+            dry_run=dry_run,
+        )
+        stats = ks.collection_stats()
+    console.print(f"[green]Qdrant cleanup ({'dry-run' if dry_run else 'applied'}):[/green] {rep}")
+    console.print(f"[bold]Updated stats:[/bold] {stats}")
+
+
 @app.command("synthesize")
 def synthesize_cmd(
     archetype: str = typer.Argument(

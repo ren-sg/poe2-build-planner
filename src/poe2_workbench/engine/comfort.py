@@ -38,6 +38,41 @@ class BuildComfortEvaluator:
                 pass
         return weights, constraints
 
+    def _inspect_main_skill_clear_profile(self, main_skill: str) -> dict[str, Any]:
+        """Classify main skill clear ergonomics from SQLite tags so single-target melee strikes aren't excused."""
+        profile: dict[str, Any] = {
+            "main_skill": main_skill,
+            "is_single_target_melee": False,
+            "has_clear_tag": False,
+            "tags_checked": False,
+        }
+        if not main_skill or not self.db_path or not self.db_path.is_file():
+            return profile
+        try:
+            con = sqlite3.connect(str(self.db_path))
+            row = con.execute(
+                "SELECT tags_json FROM entities WHERE entity_type = 'active_skill' AND LOWER(name) = LOWER(?) LIMIT 1",
+                (main_skill,),
+            ).fetchone()
+            con.close()
+            if not row or not row[0]:
+                return profile
+            tags = {str(t) for t in json.loads(row[0])}
+            clear_tags = {
+                "Projectile", "Chaining", "Nova", "Storm", "Slam",
+                "Channel", "Sustained", "Minion", "Totem", "Trap", "Mine",
+            }
+            has_clear = bool(tags & clear_tags)
+            is_st_melee = ("MeleeSingleTarget" in tags) and not has_clear
+            profile.update({
+                "is_single_target_melee": is_st_melee,
+                "has_clear_tag": has_clear,
+                "tags_checked": True,
+            })
+        except Exception:
+            pass
+        return profile
+
     @staticmethod
     def clamp(v: float, lo: float = 0.0, hi: float = 100.0) -> float:
         return max(lo, min(hi, v))
@@ -143,7 +178,12 @@ class BuildComfortEvaluator:
 
         aoe_radius = float(off.get("aoe_radius", 0.0) or 0.0)
         min_aoe_radius = float(constraints.get("min_aoe_radius", 1.4))
-        aoe_comfortable = (aoe_radius <= 0.0) or (aoe_radius >= min_aoe_radius)
+        clear_profile = self._inspect_main_skill_clear_profile(str(ch.get("main_skill") or ""))
+        single_target_melee_warning = (aoe_radius <= 0.0) and bool(clear_profile["is_single_target_melee"])
+        if single_target_melee_warning:
+            aoe_comfortable = False
+        else:
+            aoe_comfortable = (aoe_radius <= 0.0) or (aoe_radius >= min_aoe_radius)
 
         invariants = {
             "ele_res_capped": min(fire_res, cold_res, light_res) >= 75.0,
@@ -161,6 +201,8 @@ class BuildComfortEvaluator:
             "ehp_healthy": ehp_healthy,
             "aoe_comfortable": aoe_comfortable,
             "aoe_radius": round(aoe_radius, 2),
+            "single_target_melee_clear_warning": single_target_melee_warning,
+            "main_skill_clear_profile": clear_profile,
             "buttons_within_target": buttons <= max_btns,
             "uses_weapon_swap": uses_weapon_swap,
             "no_weapon_swap": not (avoid_weapon_swap and uses_weapon_swap),
@@ -180,6 +222,10 @@ class BuildComfortEvaluator:
             aoe_score = self.clamp(clear_aoe_rating)
         elif aoe_radius > 0.0:
             aoe_score = self.clamp(15.0 + aoe_radius * 31.0, 15.0, 98.0)
+        elif single_target_melee_warning:
+            aoe_score = 35.0
+        elif clear_profile.get("has_clear_tag"):
+            aoe_score = 78.0
         else:
             aoe_score = 70.0
 
@@ -288,7 +334,10 @@ class BuildComfortEvaluator:
         if clunk_penalty_rating is not None:
             clunk_score = self.clamp(clunk_penalty_rating)
         else:
-            clunk_score = 55.0 if (avoid_weapon_swap and uses_weapon_swap) else 80.0
+            base_clunk = 55.0 if (avoid_weapon_swap and uses_weapon_swap) else 80.0
+            if single_target_melee_warning:
+                base_clunk = max(25.0, base_clunk - 18.0)
+            clunk_score = base_clunk
 
         axes = {
             "button_economy": round(btn_score, 1),

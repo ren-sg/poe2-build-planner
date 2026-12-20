@@ -84,7 +84,7 @@ class BuildStateMachine:
         persist_to_db: bool = True,
         persist_to_qdrant: bool = True,
         export_build: bool = False,
-        to_windows_pob2: bool = False,
+        to_windows_pob2: bool = True,
     ) -> SynthesisResult:
         eff_targets = targets or BuildTargets.for_stage("endgame")
         run_id = f"fsm_{uuid.uuid4().hex[:8]}"

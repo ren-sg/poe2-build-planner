@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 
 from poe2_workbench.engine.importers import encode_pob2_share_code
-from poe2_workbench.engine.sessions import make_timestamped_build_dir, sanitize_build_slug
+from poe2_workbench.engine.sessions import (
+    compact_build_slug,
+    make_timestamped_build_dir,
+    sanitize_build_slug,
+)
 from poe2_workbench.filters import (
     BaseHighlightSpec,
     CustomRuleSpec,
@@ -31,12 +35,13 @@ def test_dated_build_dir_creation_and_collision(tmp_path: Path) -> None:
     ts = datetime(2026, 12, 13, 18, 5, 42)
     d1 = make_timestamped_build_dir("Invoker Frost / Endgame!", base_dir=tmp_path, timestamp=ts)
     assert d1.is_dir()
-    assert d1 == tmp_path / "2026-12-13" / "Invoker_Frost_Endgame"
+    assert d1 == tmp_path / "2026_12_13" / "Invoker_Frost_Endgame_18_05_42"
 
-    # Second export of same build name on same date disambiguates with time suffix
+    # Second export at exact same second disambiguates cleanly
     d2 = make_timestamped_build_dir("Invoker Frost / Endgame!", base_dir=tmp_path, timestamp=ts)
     assert d2.is_dir()
-    assert d2 == tmp_path / "2026-12-13" / "Invoker_Frost_Endgame_18-05-42"
+    assert d2 == tmp_path / "2026_12_13" / "Invoker_Frost_Endgame_18_05_42_2"
+    assert compact_build_slug("Amazon_ArcticCyclone_PureLife_v3_RightSideCrit_16-36-14") == "Amazon_ArcticCyclone"
     assert sanitize_build_slug("   ") == "WorkbenchBuild"
 
 

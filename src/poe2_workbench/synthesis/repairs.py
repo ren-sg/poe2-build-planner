@@ -346,6 +346,39 @@ class StageRepairEngine:
         diagnosis: DiagnosisItem,
         hint: str,
     ) -> RepairOutcome:
+        # When backed by a live PoB2 worker pool, run full context-aware TreeEfficiencyEngine (even if unspent == 0!)
+        if hasattr(self.manager, "pool"):
+            from poe2_workbench.engine.tree_efficiency import TreeEfficiencyEngine
+
+            sess = self.manager.get(session_id)
+            b_xml, b_sc = sess.xml, dict(sess.scorecard)
+            try:
+                eng = TreeEfficiencyEngine(
+                    self.manager,
+                    db_path=self.evaluator.db_path,
+                    tree_graph=self.evaluator.tree_graph,
+                    knowledge_store=self.knowledge_store,
+                )
+                res = eng.optimize(
+                    session_id,
+                    triad_weights=targets.triad_weights,
+                    stage=targets.stage_preset,
+                    max_iterations=3,
+                    persist_strategy=True,
+                    compact=True,
+                )
+                new_ev = self.evaluator.evaluate(session_id, targets, cheap_combo_discoveries=self.combo_explorer.cheap_discoveries)
+                if (
+                    new_ev.hard_fail_count < baseline_eval.hard_fail_count
+                    or new_ev.objective_rank > baseline_eval.objective_rank
+                    or new_ev.triad_score > baseline_eval.triad_score + 0.15
+                ):
+                    acts = "; ".join((res.get("actions_log") or [])[:2]) or "context tree optimize"
+                    return RepairOutcome(True, f"Context tree optimize: {acts}", BuildStage.PASSIVE_TREE, new_ev, hint)
+            except Exception:
+                pass
+            sess.xml, sess.scorecard = b_xml, b_sc
+
         patterns = self.manager.extract_patterns(session_id, include_allocated_ids=True)
         alloc_ids = [int(n) for n in (patterns.get("allocated_node_ids") or [])]
         unspent = int(baseline_eval.invariants.get("unspent_passive_points", 0))

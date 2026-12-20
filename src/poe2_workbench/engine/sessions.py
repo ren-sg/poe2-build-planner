@@ -34,10 +34,74 @@ class BuildSession:
     notes: list[str] = field(default_factory=list)
 
 
+_NOISE_SLUG_TOKENS: frozenset[str] = frozenset(
+    {
+        "purelife",
+        "purees",
+        "pure",
+        "life",
+        "rightsidecrit",
+        "leftside",
+        "rightside",
+        "workbench",
+        "build",
+    }
+)
+_TRAILING_TS_RE = re.compile(r"(?:_\d{2,4}[-_]\d{2}[-_]\d{2})+$")
+_DIV_TOKEN_RE = re.compile(r"^\d+div$", flags=re.IGNORECASE)
+_VER_TOKEN_RE = re.compile(r"^v\d+$", flags=re.IGNORECASE)
+
+
 def sanitize_build_slug(name: str) -> str:
     """Turn a build name into a safe filesystem slug."""
     cleaned = re.sub(r"[^\w\-]+", "_", name.strip(), flags=re.ASCII).strip("_")
     return cleaned or "WorkbenchBuild"
+
+
+def compact_build_slug(name: str, *, max_tokens: int = 3, max_len: int = 28) -> str:
+    """Produce a short, concise build slug (e.g. `Amazon_ArcticCyclone`), stripping verbose suffixes & old timestamps."""
+    raw = sanitize_build_slug(name)
+    if raw == "WorkbenchBuild":
+        return raw
+    raw = _TRAILING_TS_RE.sub("", raw).strip("_-")
+    parts = [p for p in re.split(r"[_\-]+", raw) if p]
+    if not parts:
+        return "WorkbenchBuild"
+
+    kept: list[str] = []
+    for p in parts:
+        low = p.lower()
+        if len(parts) > 2 and (
+            low in _NOISE_SLUG_TOKENS
+            or _DIV_TOKEN_RE.match(low)
+            or (_VER_TOKEN_RE.match(low) and len(kept) >= 2)
+        ):
+            continue
+        kept.append(p)
+        if len(kept) >= max_tokens:
+            break
+
+    if not kept:
+        kept = parts[:2]
+    slug = "_".join(kept)
+    if len(slug) > max_len and len(kept) > 2:
+        slug = "_".join(kept[:2])
+    if len(slug) > max_len:
+        slug = slug[:max_len].rstrip("_-")
+    return slug or "WorkbenchBuild"
+
+
+def format_dated_build_stem(
+    build_name: str,
+    *,
+    timestamp: datetime | None = None,
+) -> tuple[str, str, str]:
+    """Return `(yyyy_mm_dd, short_build_name, '{short_build_name}_HH_MM_SS')`."""
+    ts = timestamp or datetime.now()
+    short_name = compact_build_slug(build_name)
+    date_folder = ts.strftime("%Y_%m_%d")
+    timed_stem = f"{short_name}_{ts.strftime('%H_%M_%S')}"
+    return date_folder, short_name, timed_stem
 
 
 def make_timestamped_build_dir(
@@ -46,13 +110,15 @@ def make_timestamped_build_dir(
     base_dir: Path = Path("builds"),
     timestamp: datetime | None = None,
 ) -> Path:
-    """Create a dated build directory `builds/YYYY-MM-DD/<slug>/` (disambiguates with `_HH-MM-SS` if needed)."""
-    ts = timestamp or datetime.now()
-    slug = sanitize_build_slug(build_name)
-    date_dir = base_dir / ts.strftime("%Y-%m-%d")
-    candidate = date_dir / slug
+    """Create a dated build directory `builds/yyyy_mm_dd/{build_name}_h_i_s/`."""
+    date_folder, _short_name, timed_stem = format_dated_build_stem(build_name, timestamp=timestamp)
+    date_dir = base_dir / date_folder
+    candidate = date_dir / timed_stem
     if candidate.exists():
-        candidate = date_dir / f"{slug}_{ts.strftime('%H-%M-%S')}"
+        idx = 2
+        while (date_dir / f"{timed_stem}_{idx}").exists():
+            idx += 1
+        candidate = date_dir / f"{timed_stem}_{idx}"
     candidate.mkdir(parents=True, exist_ok=True)
     return candidate
 
@@ -410,23 +476,141 @@ class BuildSessionManager:
             )
         return out
 
+    def plan_respec(
+        self,
+        current_session_id: str,
+        target_session_id: str,
+    ) -> dict[str, Any]:
+        """Compute exact passive-tree, ascendancy, skill, and weapon respec plan from current -> target build."""
+        import sqlite3
+
+        cur_pat = self.extract_patterns(current_session_id, include_allocated_ids=True)
+        tgt_pat = self.extract_patterns(target_session_id, include_allocated_ids=True)
+        cur_ch = cur_pat.get("character") or {}
+        tgt_ch = tgt_pat.get("character") or {}
+
+        cur_ids = {int(n) for n in (cur_pat.get("allocated_node_ids") or [])}
+        tgt_ids = {int(n) for n in (tgt_pat.get("allocated_node_ids") or [])}
+
+        node_meta: dict[int, dict[str, Any]] = {}
+        all_ids = sorted(cur_ids | tgt_ids)
+        if all_ids and self.settings.sqlite_path.is_file():
+            con = sqlite3.connect(str(self.settings.sqlite_path))
+            con.row_factory = sqlite3.Row
+            try:
+                ph = ",".join("?" * len(all_ids))
+                for r in con.execute(
+                    f"SELECT node_id, name, node_type, ascendancy_name FROM tree_nodes WHERE node_id IN ({ph})",
+                    all_ids,
+                ).fetchall():
+                    node_meta[int(r["node_id"])] = {
+                        "node_id": int(r["node_id"]),
+                        "name": str(r["name"] or ""),
+                        "node_type": str(r["node_type"] or ""),
+                        "ascendancy_name": r["ascendancy_name"],
+                    }
+            finally:
+                con.close()
+
+        def _is_start(nid: int) -> bool:
+            nt = (node_meta.get(nid) or {}).get("node_type", "")
+            return nt in ("class_start", "ascendancy_start")
+
+        cur_real = {n for n in cur_ids if not _is_start(n)}
+        tgt_real = {n for n in tgt_ids if not _is_start(n)}
+        kept_ids = sorted(cur_real & tgt_real)
+        refund_ids = sorted(cur_real - tgt_real)
+        alloc_ids = sorted(tgt_real - cur_real)
+
+        def _notables(id_list: list[int]) -> list[str]:
+            out = []
+            for nid in id_list:
+                m = node_meta.get(nid) or {}
+                if m.get("node_type") in ("notable", "keystone", "jewel_socket") and not m.get("ascendancy_name"):
+                    out.append(m["name"] or f"node:{nid}")
+            return sorted(set(out))
+
+        cur_skills = {s.get("active") for s in (cur_pat.get("skills") or []) if s.get("active")}
+        tgt_skills = {s.get("active") for s in (tgt_pat.get("skills") or []) if s.get("active")}
+
+        cur_weapons = {
+            it.get("slot"): f"{it.get('base')} ({it.get('rarity')})"
+            for it in (cur_pat.get("items") or [])
+            if it.get("slot") in ("Weapon 1", "Weapon 2")
+        }
+        tgt_weapons = {
+            it.get("slot"): f"{it.get('base')} ({it.get('rarity')})"
+            for it in (tgt_pat.get("items") or [])
+            if it.get("slot") in ("Weapon 1", "Weapon 2")
+        }
+
+        same_class = cur_ch.get("class_name") == tgt_ch.get("class_name")
+        same_asc = cur_ch.get("ascendancy_name") == tgt_ch.get("ascendancy_name")
+
+        return {
+            "current": {
+                "session_id": current_session_id,
+                "level": cur_ch.get("level"),
+                "class_name": cur_ch.get("class_name"),
+                "ascendancy_name": cur_ch.get("ascendancy_name"),
+                "main_skill": cur_ch.get("main_skill"),
+                "allocated_nodes": len(cur_real),
+            },
+            "target": {
+                "session_id": target_session_id,
+                "level": tgt_ch.get("level"),
+                "class_name": tgt_ch.get("class_name"),
+                "ascendancy_name": tgt_ch.get("ascendancy_name"),
+                "main_skill": tgt_ch.get("main_skill"),
+                "allocated_nodes": len(tgt_real),
+            },
+            "same_class": same_class,
+            "ascendancy_change": {
+                "from": cur_ch.get("ascendancy_name"),
+                "to": tgt_ch.get("ascendancy_name"),
+                "requires_trial_switch": same_class and not same_asc,
+                "requires_new_character": not same_class,
+            },
+            "tree_respec": {
+                "kept_node_count": len(kept_ids),
+                "refund_node_count": len(refund_ids),
+                "allocate_node_count": len(alloc_ids),
+                "kept_notables": _notables(kept_ids),
+                "refund_notables": _notables(refund_ids),
+                "target_new_notables": _notables(alloc_ids),
+                "refund_node_ids": refund_ids,
+            },
+            "skill_changes": {
+                "kept": sorted(cur_skills & tgt_skills),
+                "drop": sorted(cur_skills - tgt_skills),
+                "add": sorted(tgt_skills - cur_skills),
+            },
+            "weapon_change": {
+                "from": cur_weapons,
+                "to": tgt_weapons,
+            },
+        }
+
     def export(
         self,
         session_id: str,
         *,
-        to_windows_pob2: bool = False,
+        to_windows_pob2: bool = True,
         local_path: Path | None = None,
         filename: str | None = None,
         include_share_code: bool = True,
         builds_root: Path = Path("builds"),
         write_scorecard_json: bool = True,
-        save_local_xml: bool = False,
+        save_local_xml: bool = True,
         notes: str | None = None,
+        timestamp: datetime | None = None,
     ) -> dict[str, Any]:
         if notes is not None:
             self.patch(session_id, [{"op": "set_notes", "text": notes, "append": False}], return_mode="delta")
         sess = self.get(session_id)
-        stem = sanitize_build_slug((filename or sess.name).removesuffix(".xml"))
+        ts = timestamp or datetime.now()
+        raw_label = (filename or sess.name).removesuffix(".xml")
+        date_folder, stem, timed_stem = format_dated_build_stem(raw_label, timestamp=ts)
         safe_name = f"{stem}.xml"
         share_code = encode_pob2_share_code(sess.xml)
 
@@ -438,7 +622,7 @@ class BuildSessionManager:
             target_local.write_text(sess.xml, encoding="utf-8")
             out_files.append(str(target_local))
         else:
-            build_dir = make_timestamped_build_dir(stem, base_dir=builds_root)
+            build_dir = make_timestamped_build_dir(stem, base_dir=builds_root, timestamp=ts)
             share_path = build_dir / f"{stem}_share_code.txt"
             share_path.write_text(share_code + "\n", encoding="utf-8")
             out_files.append(str(share_path))
@@ -455,15 +639,21 @@ class BuildSessionManager:
             )
             out_files.append(str(sc_path))
 
+        win_pob2_path: str | None = None
         if to_windows_pob2 and self.settings.pob2_win_builds_dir.is_dir():
-            win_target = self.settings.pob2_win_builds_dir / safe_name
+            win_date_dir = self.settings.pob2_win_builds_dir / date_folder
+            win_date_dir.mkdir(parents=True, exist_ok=True)
+            win_target = win_date_dir / f"{timed_stem}.xml"
             win_target.write_text(sess.xml, encoding="utf-8")
-            out_files.append(str(win_target))
+            win_pob2_path = str(win_target)
+            out_files.append(win_pob2_path)
 
         result: dict[str, Any] = {
             "session_id": session_id,
-            "name": sess.name,
+            "name": stem,
+            "dated_slug": f"{date_folder}/{timed_stem}",
             "build_dir": str(build_dir),
+            "windows_pob2_file": win_pob2_path,
             "written_files": out_files,
             "xml_bytes": len(sess.xml.encode("utf-8")),
         }

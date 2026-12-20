@@ -556,7 +556,64 @@ function M.createPatcher(ctx)
 			end
 		end
 
-		if treeChanged then build.spec:BuildAllDependsAndPaths() end
+		if treeChanged then
+			build.spec:BuildAllDependsAndPaths()
+			if build.itemsTab and build.itemsTab.UpdateSockets then
+				build.itemsTab:UpdateSockets()
+			end
+			if build.itemsTab and build.itemsTab.sockets and build.itemsTab.items then
+				local allocSockets = U.getAllocatedJewelSockets()
+				local allocSet = {}
+				for _, sid in ipairs(allocSockets) do
+					allocSet[sid] = true
+				end
+				local activeSeated = {}
+				for sid, sock in pairs(build.itemsTab.sockets) do
+					local iid = sock and sock.selItemId or 0
+					if iid and iid > 0 then
+						if allocSet[sid] then
+							activeSeated[iid] = true
+						else
+							sock:SetSelItemId(0)
+							if build.spec and build.spec.jewels then
+								build.spec.jewels[sid] = nil
+							end
+							itemsChanged = true
+						end
+					end
+				end
+				local order = build.itemsTab.itemOrderList or {}
+				for _, sid in ipairs(allocSockets) do
+					local sock = build.itemsTab.sockets[sid]
+					if sock and (not sock.selItemId or sock.selItemId == 0) then
+						for _, iid in ipairs(order) do
+							local it = build.itemsTab.items[iid]
+							local validJewel = false
+							if it and not activeSeated[iid] then
+								if sock.slotName and build.itemsTab.IsItemValidForSlot then
+									validJewel = build.itemsTab:IsItemValidForSlot(it, sock.slotName) and true or false
+								else
+									local tLow = tostring(it.type or ""):lower()
+									validJewel = (tLow:find("jewel", 1, true) ~= nil)
+								end
+							end
+							if validJewel then
+								sock:SetSelItemId(iid)
+								if build.spec and build.spec.jewels then
+									build.spec.jewels[sid] = iid
+								end
+								activeSeated[iid] = true
+								itemsChanged = true
+								break
+							end
+						end
+					end
+				end
+				if itemsChanged and build.itemsTab.UpdateSockets then
+					build.itemsTab:UpdateSockets()
+				end
+			end
+		end
 		if itemsChanged then build.itemsTab:PopulateSlots() end
 		if configChanged then build.configTab:BuildModList() end
 		U.recalculate()

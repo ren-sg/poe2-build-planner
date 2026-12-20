@@ -1,6 +1,6 @@
 -- Native LuaJIT PoB2 passive tree power & class-resolved node evaluator.
--- Evaluates exact real %ΔDPS, %ΔEHP, %ΔMaxHit, ΔManaRegen, ΔLife, ΔES in-memory
--- without XML reload overhead, respecting class-specific node overrides (e.g. Witch vs Sorceress).
+-- Evaluates exact real %ΔDPS, %ΔEHP, %ΔMaxHit, %ΔAoE, %ΔSpeed, %ΔMoveSpeed, ΔManaRegen, ΔLife, ΔES
+-- in-memory without XML reload overhead, respecting class-specific node overrides (e.g. Witch vs Sorceress).
 
 local U = require("rpc.utils")
 local SC = require("rpc.scorecard")
@@ -31,10 +31,17 @@ local function snapshotMetrics()
 		chaos_mh = tonumber(def.chaos_max_hit) or 0,
 		life = tonumber(def.life) or 0,
 		es = tonumber(def.energy_shield) or 0,
+		speed = tonumber(off.speed) or 0,
+		crit_chance = tonumber(off.crit_chance) or 0,
+		aoe_radius = tonumber(off.aoe_radius) or 0,
+		move_speed_mod = tonumber(res.move_speed_mod) or 1.0,
 		mana_regen = tonumber(res.mana_regen) or 0,
 		mana_cost_per_sec = tonumber(res.mana_cost_per_sec) or 0,
 		ele_min_res = eleMinRes,
 		chaos_res = tonumber(def.chaos_res) or 0,
+		str = tonumber(res.str) or 0,
+		dex = tonumber(res.dex) or 0,
+		int = tonumber(res.int) or 0,
 	}
 end
 
@@ -81,20 +88,10 @@ function M.registerTreePower(handlers, _ctx)
 
 		local base = snapshotMetrics()
 
-		-- Capture exact baseline allocation state so every probe restores cleanly
 		local origAlloc = {}
-		local origAttrChoice = {}
 		for nid, nd in pairs(build.spec.allocNodes or {}) do
 			if type(nid) == "number" then
 				origAlloc[nid] = nd
-			end
-		end
-		if build.spec.hashList then
-			for nid, _ in pairs(origAlloc) do
-				local nd = build.spec.nodes[nid]
-				if nd and nd.isAttribute and build.spec.allocSubgraphNodes then
-					origAttrChoice[nid] = nd.attributeIndex
-				end
 			end
 		end
 
@@ -150,11 +147,6 @@ function M.registerTreePower(handlers, _ctx)
 				build.spec:BuildAllDependsAndPaths()
 				U.recalculate()
 				local after = snapshotMetrics()
-				-- Contribution of this branch = (base - after)
-				local dpsContribPct = pctDiff(base.dps, after.dps)
-				local ehpContribPct = pctDiff(base.ehp, after.ehp)
-				local physContribPct = pctDiff(base.phys_mh, after.phys_mh)
-				local eleContribPct = pctDiff(base.ele_mh, after.ele_mh)
 				local tid = tonumber(br.target_id)
 				local tInfo = tid and nodeInfo(tid) or nil
 				removeResults[#removeResults + 1] = {
@@ -164,10 +156,13 @@ function M.registerTreePower(handlers, _ctx)
 					mods = (tInfo and tInfo.mods) or {},
 					marginal_points = removed,
 					remove_ids = ids,
-					dps_contrib_pct = round2(dpsContribPct),
-					ehp_contrib_pct = round2(ehpContribPct),
-					phys_mh_contrib_pct = round2(physContribPct),
-					ele_mh_contrib_pct = round2(eleContribPct),
+					dps_contrib_pct = round2(pctDiff(base.dps, after.dps)),
+					ehp_contrib_pct = round2(pctDiff(base.ehp, after.ehp)),
+					phys_mh_contrib_pct = round2(pctDiff(base.phys_mh, after.phys_mh)),
+					ele_mh_contrib_pct = round2(pctDiff(base.ele_mh, after.ele_mh)),
+					aoe_contrib_pct = round2(pctDiff(base.aoe_radius, after.aoe_radius)),
+					move_speed_contrib_pct = round2(pctDiff(base.move_speed_mod, after.move_speed_mod)),
+					speed_contrib_pct = round2(pctDiff(base.speed, after.speed)),
 					mana_regen_contrib = round2(base.mana_regen - after.mana_regen),
 					life_contrib = round2(base.life - after.life),
 					es_contrib = round2(base.es - after.es),
@@ -199,7 +194,9 @@ function M.registerTreePower(handlers, _ctx)
 				end
 			end
 			if added > 0 then
-				build.spec:BuildAllDependsAndPaths()
+				if not cand.isolated then
+					build.spec:BuildAllDependsAndPaths()
+				end
 				U.recalculate()
 				local after = snapshotMetrics()
 				local tid = tonumber(cand.target_id)
@@ -215,6 +212,9 @@ function M.registerTreePower(handlers, _ctx)
 					ehp_gain_pct = round2(pctDiff(after.ehp, base.ehp)),
 					phys_mh_gain_pct = round2(pctDiff(after.phys_mh, base.phys_mh)),
 					ele_mh_gain_pct = round2(pctDiff(after.ele_mh, base.ele_mh)),
+					aoe_gain_pct = round2(pctDiff(after.aoe_radius, base.aoe_radius)),
+					move_speed_gain_pct = round2(pctDiff(after.move_speed_mod, base.move_speed_mod)),
+					speed_gain_pct = round2(pctDiff(after.speed, base.speed)),
 					mana_regen_gain = round2(after.mana_regen - base.mana_regen),
 					life_gain = round2(after.life - base.life),
 					es_gain = round2(after.es - base.es),

@@ -52,24 +52,26 @@ def build_session(
     ascendancy_name: str | None = None,
     ops: list[dict[str, Any]] | None = None,
     xml_or_code: str | None = None,
-    to_windows_pob2: bool = False,
+    to_windows_pob2: bool = True,
     filename: str | None = None,
     include_share_code: bool = True,
-    save_local_xml: bool = False,
+    save_local_xml: bool = True,
     only_shown: bool = True,
     only_non_default: bool = False,
     sections: list[str] | None = None,
     stage: str = "comfort",
     include_allocated_ids: bool = False,
     notes: str | None = None,
+    target_session_id: str | None = None,
 ) -> dict[str, Any]:
-    """Manage stateful PoB2 build sessions: create, load, clone, get_config, list_quest_rewards, validate_skills, extract_patterns, audit_gear, set_notes, export, list, or close."""
+    """Manage stateful PoB2 build sessions: create, load, clone, get_config, list_quest_rewards, validate_skills, extract_patterns, audit_gear, set_notes, plan_respec, export, list, or close."""
     return _service.build_session(
         action=action, session_id=session_id, name=name, level=level, class_name=class_name,
         ascendancy_name=ascendancy_name, ops=ops, xml_or_code=xml_or_code,
         to_windows_pob2=to_windows_pob2, filename=filename, include_share_code=include_share_code,
         save_local_xml=save_local_xml, only_shown=only_shown, only_non_default=only_non_default,
         sections=sections, stage=stage, include_allocated_ids=include_allocated_ids, notes=notes,
+        target_session_id=target_session_id,
     )
 
 
@@ -148,7 +150,7 @@ def synthesize_build(
     live_trade_mode: str | None = None,
     league: str | None = None,
     export_build: bool = False,
-    to_windows_pob2: bool = False,
+    to_windows_pob2: bool = True,
 ) -> dict[str, Any]:
     """Run the backtracking BuildStateMachine (UNIQUE_GEAR -> RARE_GEAR) with Divine budget caps, value rewards, configurable iterations, and mandatory combo+price passes."""
     return _service.synthesize_build(
@@ -182,23 +184,29 @@ def tree_efficiency(
     action: str = "audit",
     stage: str = "comfort",
     triad_weights: dict[str, float] | None = None,
+    point_budget: int | None = None,
+    required_targets: list[str] | None = None,
     max_iterations: int = 5,
-    max_travel_points: int = 4,
-    candidate_batch_size: int = 36,
+    max_travel_points: int = 5,
+    candidate_batch_size: int = 40,
     exploration_ratio: float = 0.30,
     persist_strategy: bool = True,
+    compact: bool = True,
 ) -> dict[str, Any]:
-    """Live PoB2 passive tree efficiency tool (`audit` or `optimize`): derives dynamic weights from exact build/gear/skill, catches class-specific off-archetype & zero-ROI nodes in real PoB2, optimizes with 70/30 exploration, and persists strategies to Qdrant with novelty decay."""
+    """Live PoB2 passive tree tool (`build`, `optimize`, or `audit`): builds or optimizes trees from build+gear+comfort context, runs global Steiner rerouting + peninsula pruning + STR/DEX/INT solver in 1 fast call, and curates Qdrant practices."""
     return _service.tree_efficiency(
         session_id=session_id,
         action=action,
         stage=stage,
         triad_weights=triad_weights,
+        point_budget=point_budget,
+        required_targets=required_targets,
         max_iterations=max_iterations,
         max_travel_points=max_travel_points,
         candidate_batch_size=candidate_batch_size,
         exploration_ratio=exploration_ratio,
         persist_strategy=persist_strategy,
+        compact=compact,
     )
 
 

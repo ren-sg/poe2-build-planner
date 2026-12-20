@@ -206,3 +206,78 @@ class PoB2WorkerPool:
             "elapsed_seconds": round(time.perf_counter() - t0, 2),
             "workers_used": n_shards,
         }
+
+    def parallel_tree_power(
+        self,
+        base_xml: str,
+        *,
+        remove_branches: list[dict[str, Any]] | None = None,
+        add_branches: list[dict[str, Any]] | None = None,
+        inspect_nodes: list[int] | None = None,
+        default_attribute: str | None = None,
+        include_allocated_info: bool = False,
+    ) -> dict[str, Any]:
+        """Shard `evaluate_tree_power` across all warm workers in parallel when batches are large (>=14 probes)."""
+        rem = list(remove_branches or [])
+        add = list(add_branches or [])
+        total_probes = len(rem) + len(add)
+        if self.pool_size <= 1 or total_probes < 14:
+            return self.call(
+                "evaluate_tree_power",
+                {
+                    "base_xml": base_xml,
+                    "remove_branches": rem,
+                    "add_branches": add,
+                    "inspect_nodes": inspect_nodes or [],
+                    "default_attribute": default_attribute,
+                    "include_allocated_info": include_allocated_info,
+                },
+            )
+
+        n_shards = min(self.pool_size, max(2, (total_probes + 7) // 8))
+        rem_shards: list[list[dict[str, Any]]] = [[] for _ in range(n_shards)]
+        add_shards: list[list[dict[str, Any]]] = [[] for _ in range(n_shards)]
+        for i, item in enumerate(rem):
+            rem_shards[i % n_shards].append(item)
+        for i, item in enumerate(add):
+            add_shards[(i + len(rem)) % n_shards].append(item)
+
+        def _run_idx(idx: int) -> dict[str, Any]:
+            return self.call(
+                "evaluate_tree_power",
+                {
+                    "base_xml": base_xml,
+                    "remove_branches": rem_shards[idx],
+                    "add_branches": add_shards[idx],
+                    "inspect_nodes": (inspect_nodes or []) if idx == 0 else [],
+                    "default_attribute": default_attribute,
+                    "include_allocated_info": include_allocated_info if idx == 0 else False,
+                },
+            )
+
+        baseline: dict[str, Any] = {}
+        allocated_nodes: list[dict[str, Any]] = []
+        inspected_nodes: list[dict[str, Any]] = []
+        merged_rem: list[dict[str, Any]] = []
+        merged_add: list[dict[str, Any]] = []
+
+        with ThreadPoolExecutor(max_workers=n_shards) as ex:
+            futs = [ex.submit(_run_idx, idx) for idx in range(n_shards) if rem_shards[idx] or add_shards[idx] or idx == 0]
+            for fut in futs:
+                part = fut.result() or {}
+                if not baseline and part.get("baseline"):
+                    baseline = part["baseline"]
+                if not allocated_nodes and part.get("allocated_nodes"):
+                    allocated_nodes = part["allocated_nodes"]
+                if not inspected_nodes and part.get("inspected_nodes"):
+                    inspected_nodes = part["inspected_nodes"]
+                merged_rem.extend(part.get("remove_results") or [])
+                merged_add.extend(part.get("add_results") or [])
+
+        return {
+            "baseline": baseline,
+            "allocated_nodes": allocated_nodes,
+            "inspected_nodes": inspected_nodes,
+            "remove_results": merged_rem,
+            "add_results": merged_add,
+        }

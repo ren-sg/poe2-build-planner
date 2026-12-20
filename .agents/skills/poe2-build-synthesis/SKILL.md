@@ -36,9 +36,9 @@ description: >-
   - Never equip `"No longer obtainable"` legacy uniques (`The Deepest Tower`, `Infernoclasp`, `Wylund's Stake`, etc.) and never exceed `max_unique_items`.
 - **Zero Dead Supports / Honest Single-Primary Full DPS:** ALWAYS pass `build_session(action="validate_skills")` (`valid: true`, 0 issues). NEVER tick `include_in_full_dps=True` on two competing self-cast/attack skills simultaneously (e.g., `Firestorm + Flameblast`); only **1 primary active skill** may be in Full DPS unless the secondary skill is genuinely asynchronous/triggered (`Totem`, `Minion`, `Meta/Trigger`, `Tempest Bell`, `Lightning Rod`, `Orb of Storms`, `Solar Orb`, `Frost Bomb`, `Living Bomb`, `Sigil`).
 - **Realistic Non-Mirror Gear:** Use `hypothesis_lab(action="suggest_affix", stage=..., slot=...)` and ALWAYS pass `build_session(action="audit_gear", stage=...)` (no 6×T1 mirror rares, respect stage chase-mod caps, include Quality, Runes/Soul Cores, Anoint, Jewels, Flasks, Charms).
-- **Playability & Live-PoB2 Dynamic Tree Efficiency Invariants:**
-  - Draft trees with `tree_plan(action="optimize", ...)` and ALWAYS finish with **`tree_efficiency(session_id=..., action="optimize")`** + **`tree_efficiency(action="audit")`** (`pob2-engine-mcp`), which derives dynamic weights from exact skill/gear/deficits, measures real live PoB2 `%ΔDPS / %ΔEHP` per branch (catching class-specific overrides like Witch Minion vs Sorceress ES nodes), prunes dead-weight/off-archetype branches, tests 30% novel candidates, and saves strategies to Qdrant with novelty decay.
-  - Require **`dead_end_points == 0`**, **`redundant_cycle_points == 0`**, **`dead_weight_count == 0`**, **`off_archetype_count == 0`**, and **`unspent_passive_points <= 2`**.
+- **Playability & Live-PoB2 Context-Aware Tree Builder Invariants:**
+  - Build passive trees in **1 fast call** AFTER equipping skills, uniques, rares, and jewels via **`tree_efficiency(session_id=..., action="build", stage=...)`** (or optimize an existing tree via `action="optimize"`), then verify with `tree_efficiency(action="audit")` (`pob2-engine-mcp`). This benchmarks notables in parallel live PoB2 with full weapon/ailment/companion exclusions, unique synergies (e.g. `Beacon of Azis`, `Cloak of Flame`), comfort valuation (`AoE`, `Speed`, `Mobility`), global Steiner + 2-Tree Cut-and-Reconnect rerouting, peninsula cut pruning, automatic jewel socket re-seating, and exact `STR/DEX/INT` deficit solving.
+  - Require **`dead_end_points == 0`**, **`redundant_cycle_points == 0`**, **`reducible_detour_points == 0`**, **`dead_weight_count == 0`**, **`off_archetype_count == 0`**, **`attributes_ok == True`**, and **`unspent_passive_points <= 2`**.
   - Boss-viable Mana & Life-Cost sustain (`mana_regen + mana_leech >= mana_cost_per_sec`; if `life_cost_per_sec > 0` via Lifetap / `Atalui's Bloodletting`, require `life_regen + life_leech >= life_cost_per_sec`), `NetLifeRegen >= 0`, `AoE >= 1.4m`, `1–4` active buttons, `Spirit Unreserved >= 0`, all 17 Quest Rewards, and **strictly honest `pinnacle_boss` Configuration** (verify every ticked flag like `useRage` / `multiplierRage` / `conditionEnemyBlinded` has a real source in skills, items, or tree!).
 - **Red-Mod Honesty:** Check `audit_unsupported_mods` + `unparsed_mod_count`; tag any Custom Mod approximation `ESTIMATED`.
 - **Qdrant Synergies Are Hints, NEVER Dogma (`settings.yaml → synergies.recall_mode: hints_only`):**
@@ -62,15 +62,11 @@ Call `synthesize_build(...)` on `pob2-engine-mcp` (supports `warbringer_sunder_s
 2. **SKILLS:**
    - `build_session(action="create")` with `set_quest_rewards(preset="endgame_balanced")` + `set_config(preset="pinnacle_boss")`.
    - Add main skill (`include_in_full_dps=True`) + combo/secondary skills (realistic `count`) → verify `validate_skills` → rank supports with `sweep_candidates(category="support", metric="offence.full_dps")`.
-3. **PASSIVE_TREE:**
-   - Route keystones, scaling/defensive notables, 2–4 Jewel Sockets, and 8/8 Ascendancy via `tree_plan(action="steiner")`.
-   - Verify `hypothesis_lab(action="audit_tree")` (`dead_end_points == 0`) and discover 1–5 pt pivots/anoints via `hypothesis_lab(action="tree_alternatives")`.
-4a. **UNIQUE_GEAR (Mechanic-Enabling Uniques FIRST):**
-    - Discover obtainable, budget-fitting uniques via `hypothesis_lab(action="unique_candidates", only_obtainable=True, focus=...)` prioritizing skill synergies, non-standard defenses, and DPS multipliers (low weight on basic resists), strictly within `max_unique_price_divines` and `uniques <= max_unique_items`.
-4b. **RARE_GEAR (Patch Holes & Cheap 2–3 Affix Combos):**
-    - Fill all remaining slots with realistic SQLite-backed rares (patching Ele Res ≥ 75%, attributes, mana sustain, pool, and optional/endgame Chaos Res) + runes/soul cores + anoint + jewels + flasks/charms.
-    - Verify `build_session(action="audit_gear", stage=...)` — **zero `UNREALISTIC_AFFIX_COMBO` or `ITEM_OVER_BUDGET` flags**.
-    - Every synthesis iteration MUST perform ≥ 1 combo+price discovery pass (rewarding cheap high-ROI combos and allowing controlled Triad concessions up to `max_triad_concession` when compensated by major item cost savings, without looping).
+3. **UNIQUE_GEAR & RARE_GEAR FIRST (so Passive Tree sees full Gear/Unique Context):**
+   - **3a. UNIQUE_GEAR:** Discover obtainable, budget-fitting uniques via `hypothesis_lab(action="unique_candidates", only_obtainable=True, focus=...)` within `max_unique_price_divines` and `uniques <= max_unique_items`.
+   - **3b. RARE_GEAR:** Fill remaining slots with realistic SQLite-backed rares + runes/soul cores + anoint + jewels + flasks/charms. Verify `build_session(action="audit_gear", stage=...)`.
+4. **PASSIVE_TREE (1-Call Context-Aware Synthesis):**
+   - Allocate 8/8 Ascendancy notables, then call **`tree_efficiency(session_id=..., action="build", stage=..., triad_weights=...)`** to synthesize the entire passive tree around the equipped weapon, uniques, jewels, comfort stats (`AoE`/`Speed`), and exact `STR/DEX/INT` requirements in one token-efficient step.
 5. **BUFFS_CONFIG:**
    - Add Spirit buffs & debuff kit (Curse/Mark/Exposure) (`1–4` active buttons) and verify honest combat flags via `build_session(action="get_config", only_non_default=True)`.
 6. **EVALUATE ⇄ BACKTRACK Loop (Never Loop Infinitely):**
@@ -90,4 +86,4 @@ Call `synthesize_build(...)` on `pob2-engine-mcp` (supports `warbringer_sunder_s
      - Приоритет статов по слотам и порядок поиска/покупки гира и камней,
      - Гайд по левелингу (`lvl 1 → акты → ранние карты → переход в билд`) и доступные альтернативные скиллы по уровням.
    - Present: **Card of Metrics**, **Defense Architecture + EHP Caveats**, **FSM Transition / Backtracking Table**, **3-Stage Progression Curve**, **Leveling 1 → Comfort Guide + Gear/Gem Priority**, **Alternative Main Skills & Tree/Unique Swaps**, **Red-Mod Audit**, and **What Was Discovered Fresh (new probes/candidates tested & rejected hypotheses)**.
-   - Export via `build_session(action="export", session_id=..., to_windows_pob2=True, notes=...)` (`builds/YYYY-MM-DD/<slug>/` + Windows PoB2 XML) and optionally compile matching NeverSink `.filter` via `poe2-filter-overlay`.
+   - Export via `build_session(action="export", session_id=..., filename="<ShortName>", to_windows_pob2=True, save_local_xml=True, notes=...)` (`builds/yyyy_mm_dd/{build_name}_h_i_s/` + Windows PoB2 `Builds/yyyy_mm_dd/{build_name}_h_i_s.xml`) and optionally compile matching NeverSink `.filter` via `poe2-filter-overlay`.
